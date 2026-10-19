@@ -1,0 +1,8 @@
+customer_id.string()
+customer_unique_id.string()
+customer_name.string()
+customer_email.string()
+customer_city.string()
+customer_state.string()
+customer_zip_prefix.string()
+registration_date.date(2006-01-02 15:04:05)

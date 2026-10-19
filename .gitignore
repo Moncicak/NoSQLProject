@@ -1,0 +1,17 @@
+.env
+*.env
+!.env.example
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.pyc
+.ipynb_checkpoints/
+
+# Logstash sincedb / data
+**/elk/logstash/data/*
+!**/elk/logstash/data/.gitkeep
+
+# Lokální nastavení Claude Code
+.claude/settings.local.json

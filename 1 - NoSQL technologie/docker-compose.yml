@@ -1,0 +1,343 @@
+# =============================================================================
+# MongoDB sharded cluster – 1. část semestrální práce
+#
+# Topologie (min. dle zadání):
+#   - 1 config server replica set  "cfgrs"     : 3 uzly (mongo-cfg1..3)
+#   - 3 datové shardy, každý replica set po 3  : 9 uzlů (mongo-sh1a..sh3c)
+#         shard1rs = mongo-sh1a/b/c
+#         shard2rs = mongo-sh2a/b/c
+#         shard3rs = mongo-sh3a/b/c
+#   - 1 router mongos                          : mongos1  (jediný vstupní bod)
+#   Celkem 13 mongod/mongos procesů = 3 shardy × replikace 3 + config RS 3.
+#
+# Zabezpečení: sdílený keyFile generovaný AŽ PŘI STARTU (služba mongo-keyfile-init),
+#   NENÍ verzovaný v repu. Hesla pouze z .env.
+#
+# Bootstrap (idempotentní init služby, řízené přes healthcheck + depends_on):
+#   keyfile-init → mongod uzly (healthy) → init-*-rs (rs.initiate přes localhost
+#   exception, sdílením netns cílového uzlu) → mongos (healthy) → init-cluster
+#   (uživatelé, addShard, sharding+validace, import dat) → compass-web.
+#
+# Žádné pevné `sleep` – čeká se výhradně na podmínky (service_healthy /
+# service_completed_successfully) a v init skriptech na splnění stavu (poll).
+# =============================================================================
+
+name: nosql-mongodb-eshop
+
+# ---- Znovupoužitelné bloky (YAML kotvy) -------------------------------------
+x-mongod-healthcheck: &mongod-hc
+  # ping nevyžaduje autentizaci -> healthcheck funguje i před vytvořením uživatelů
+  test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+  interval: 10s
+  timeout: 5s
+  retries: 12
+  start_period: 20s
+
+x-configsvr: &configsvr
+  image: mongo:${MONGO_VERSION}
+  restart: unless-stopped
+  networks: [mongonet]
+  command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "cfgrs"]
+  depends_on:
+    mongo-keyfile-init:
+      condition: service_completed_successfully
+  healthcheck: *mongod-hc
+  deploy:
+    resources:
+      limits:
+        memory: 1g      # config server drží jen metadata
+
+x-shardsvr: &shardsvr
+  image: mongo:${MONGO_VERSION}
+  restart: unless-stopped
+  networks: [mongonet]
+  # --replSet doplňuje každá služba zvlášť (liší se per shard)
+  depends_on:
+    mongo-keyfile-init:
+      condition: service_completed_successfully
+  healthcheck: *mongod-hc
+  deploy:
+    resources:
+      limits:
+        memory: 1536m
+
+x-init: &init-common
+  image: mongo:${MONGO_VERSION}
+  restart: "no"
+  volumes:
+    # :z = SELinux relabeling (nutné na Fedoře; na ne-SELinux systémech no-op)
+    - ./scripts:/scripts:ro,z
+
+services:
+
+  # ---------------------------------------------------------------------------
+  # 0) Generátor keyfile – vytvoří sdílený klíč do pojmenovaného volume.
+  #    Běží jako root (kvůli chown na uid mongod = 999). Idempotentní.
+  # ---------------------------------------------------------------------------
+  mongo-keyfile-init:
+    <<: *init-common
+    container_name: mongo-keyfile-init
+    user: "0:0"
+    entrypoint: ["bash", "/scripts/keyfile-init.sh"]
+    networks: [mongonet]
+    volumes:
+      - mongo-keyfile:/keyfile
+      - ./scripts:/scripts:ro,z
+
+  # ---------------------------------------------------------------------------
+  # 1) Config server replica set "cfgrs"
+  # ---------------------------------------------------------------------------
+  mongo-cfg1:
+    <<: *configsvr
+    container_name: mongo-cfg1
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-configsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - cfg1-data:/data/db
+  mongo-cfg2:
+    <<: *configsvr
+    container_name: mongo-cfg2
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-configsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - cfg2-data:/data/db
+  mongo-cfg3:
+    <<: *configsvr
+    container_name: mongo-cfg3
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-configsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - cfg3-data:/data/db
+
+  # ---------------------------------------------------------------------------
+  # 2) Shard 1 – replica set "shard1rs"
+  # ---------------------------------------------------------------------------
+  mongo-sh1a:
+    <<: *shardsvr
+    container_name: mongo-sh1a
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard1rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh1a-data:/data/db
+  mongo-sh1b:
+    <<: *shardsvr
+    container_name: mongo-sh1b
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard1rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh1b-data:/data/db
+  mongo-sh1c:
+    <<: *shardsvr
+    container_name: mongo-sh1c
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard1rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh1c-data:/data/db
+
+  # ---------------------------------------------------------------------------
+  # 3) Shard 2 – replica set "shard2rs"
+  # ---------------------------------------------------------------------------
+  mongo-sh2a:
+    <<: *shardsvr
+    container_name: mongo-sh2a
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard2rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh2a-data:/data/db
+  mongo-sh2b:
+    <<: *shardsvr
+    container_name: mongo-sh2b
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard2rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh2b-data:/data/db
+  mongo-sh2c:
+    <<: *shardsvr
+    container_name: mongo-sh2c
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard2rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh2c-data:/data/db
+
+  # ---------------------------------------------------------------------------
+  # 4) Shard 3 – replica set "shard3rs"
+  # ---------------------------------------------------------------------------
+  mongo-sh3a:
+    <<: *shardsvr
+    container_name: mongo-sh3a
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard3rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh3a-data:/data/db
+  mongo-sh3b:
+    <<: *shardsvr
+    container_name: mongo-sh3b
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard3rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh3b-data:/data/db
+  mongo-sh3c:
+    <<: *shardsvr
+    container_name: mongo-sh3c
+    command: ["mongod", "--config", "/etc/mongo/mongod.conf", "--replSet", "shard3rs"]
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongod-shardsvr.conf:/etc/mongo/mongod.conf:ro,z
+      - sh3c-data:/data/db
+
+  # ---------------------------------------------------------------------------
+  # 5) Inicializace replica setů (rs.initiate).
+  #    Trik: network_mode: service:<uzel> => init kontejner SDÍLÍ síťový
+  #    namespace daného mongod, takže se k němu připojí přes localhost a platí
+  #    "localhost exception" (rs.initiate lze spustit i bez existujících uživatelů).
+  # ---------------------------------------------------------------------------
+  init-cfg-rs:
+    <<: *init-common
+    container_name: init-cfg-rs
+    network_mode: "service:mongo-cfg1"
+    depends_on:
+      mongo-cfg1: {condition: service_healthy}
+      mongo-cfg2: {condition: service_healthy}
+      mongo-cfg3: {condition: service_healthy}
+    environment:
+      RS_NAME: cfgrs
+      RS_CONFIGSVR: "true"
+      RS_MEMBERS: "mongo-cfg1:27017,mongo-cfg2:27017,mongo-cfg3:27017"
+    entrypoint: ["bash", "/scripts/init-replset.sh"]
+
+  init-sh1-rs:
+    <<: *init-common
+    container_name: init-sh1-rs
+    network_mode: "service:mongo-sh1a"
+    depends_on:
+      mongo-sh1a: {condition: service_healthy}
+      mongo-sh1b: {condition: service_healthy}
+      mongo-sh1c: {condition: service_healthy}
+    environment:
+      RS_NAME: shard1rs
+      RS_MEMBERS: "mongo-sh1a:27017,mongo-sh1b:27017,mongo-sh1c:27017"
+    entrypoint: ["bash", "/scripts/init-replset.sh"]
+
+  init-sh2-rs:
+    <<: *init-common
+    container_name: init-sh2-rs
+    network_mode: "service:mongo-sh2a"
+    depends_on:
+      mongo-sh2a: {condition: service_healthy}
+      mongo-sh2b: {condition: service_healthy}
+      mongo-sh2c: {condition: service_healthy}
+    environment:
+      RS_NAME: shard2rs
+      RS_MEMBERS: "mongo-sh2a:27017,mongo-sh2b:27017,mongo-sh2c:27017"
+    entrypoint: ["bash", "/scripts/init-replset.sh"]
+
+  init-sh3-rs:
+    <<: *init-common
+    container_name: init-sh3-rs
+    network_mode: "service:mongo-sh3a"
+    depends_on:
+      mongo-sh3a: {condition: service_healthy}
+      mongo-sh3b: {condition: service_healthy}
+      mongo-sh3c: {condition: service_healthy}
+    environment:
+      RS_NAME: shard3rs
+      RS_MEMBERS: "mongo-sh3a:27017,mongo-sh3b:27017,mongo-sh3c:27017"
+    entrypoint: ["bash", "/scripts/init-replset.sh"]
+
+  # ---------------------------------------------------------------------------
+  # 6) Router mongos – startuje až po inicializaci config RS.
+  #    Mountuje i /scripts (kvůli scripts/check.sh spouštěnému přes exec).
+  # ---------------------------------------------------------------------------
+  mongos1:
+    image: mongo:${MONGO_VERSION}
+    container_name: mongos1
+    restart: unless-stopped
+    command: ["mongos", "--config", "/etc/mongo/mongos.conf"]
+    networks: [mongonet]
+    ports:
+      - "${MONGOS_PORT}:27017"
+    depends_on:
+      mongo-keyfile-init: {condition: service_completed_successfully}
+      init-cfg-rs: {condition: service_completed_successfully}
+    healthcheck: *mongod-hc
+    environment:
+      # slouží jen pro scripts/check.sh spouštěný přes `docker compose exec mongos1`
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_APP_DB: ${MONGO_APP_DB}
+    volumes:
+      - mongo-keyfile:/keyfile:ro
+      - ./config/mongos.conf:/etc/mongo/mongos.conf:ro,z
+      - ./scripts:/scripts:ro,z
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+
+  # ---------------------------------------------------------------------------
+  # 7) Inicializace clusteru přes mongos (sdílí netns mongos1 -> localhost):
+  #    root+app uživatel, addShard ×3, enableSharding, kolekce s $jsonSchema
+  #    validací, shardCollection (hashed shard key), import dat.
+  #    Idempotentní: opakované spuštění nic neduplikuje.
+  # ---------------------------------------------------------------------------
+  init-cluster:
+    <<: *init-common
+    container_name: init-cluster
+    network_mode: "service:mongos1"
+    depends_on:
+      mongos1: {condition: service_healthy}
+      init-sh1-rs: {condition: service_completed_successfully}
+      init-sh2-rs: {condition: service_completed_successfully}
+      init-sh3-rs: {condition: service_completed_successfully}
+    environment:
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
+      MONGO_APP_USER: ${MONGO_APP_USER}
+      MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD}
+      MONGO_APP_DB: ${MONGO_APP_DB}
+    entrypoint: ["bash", "/scripts/init-cluster.sh"]
+    volumes:
+      - ./scripts:/scripts:ro,z
+      - ./data:/import:ro,z
+
+  # ---------------------------------------------------------------------------
+  # 8) Compass Web – GUI pro prohlížení dat (komunitní obraz).
+  #    Připojení zadáš v prohlížeči (connection string viz HOWTO.md).
+  # ---------------------------------------------------------------------------
+  compass-web:
+    image: haohanyang/compass-web:${COMPASS_VERSION}
+    container_name: compass-web
+    restart: unless-stopped
+    networks: [mongonet]
+    ports:
+      - "${COMPASS_PORT}:8080"
+    depends_on:
+      init-cluster: {condition: service_completed_successfully}
+
+# -----------------------------------------------------------------------------
+networks:
+  mongonet:
+    driver: bridge
+
+volumes:
+  mongo-keyfile:
+  cfg1-data:
+  cfg2-data:
+  cfg3-data:
+  sh1a-data:
+  sh1b-data:
+  sh1c-data:
+  sh2a-data:
+  sh2b-data:
+  sh2c-data:
+  sh3a-data:
+  sh3b-data:
+  sh3c-data:

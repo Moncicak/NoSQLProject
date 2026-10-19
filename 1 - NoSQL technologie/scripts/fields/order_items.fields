@@ -1,0 +1,8 @@
+order_id.string()
+order_item_id.int32()
+product_id.string()
+product_category.string()
+seller_id.string()
+seller_state.string()
+price.double()
+freight_value.double()
