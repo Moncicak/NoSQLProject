@@ -142,7 +142,7 @@ L.append(lens("vis-area-causes", "Minuty zpoždění podle příčiny během dne
 
 # 5) Donut – důvody zrušení
 L.append(lens("vis-donut-cancel", "Důvody zrušení letů",
-              "Podíl důvodů zrušení (carrier, weather, national_air_system, security) zvlášť pro leden a červenec.",
+              "Podíl důvodů zrušení letů (carrier, weather, national_air_system, security), leden a červenec 2025 dohromady.",
               "lnsPie", "dv-flights",
               {"g": terms("Důvod zrušení", "cancellation_reason", 4, order_col="c"),
                "c": count("Zrušené lety")},

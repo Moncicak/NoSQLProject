@@ -35,17 +35,17 @@
 - [x] **1f** `README.md` (Úvod, Architektura, Případ užití, Výhody/nevýhody, **CAP+PACELC s měřením**, Další specifika, Dataset, Závěr, Prohlášení o AI, Zdroje) + `HOWTO.md` + draw.io schéma.
 - [x] **1g** Ověření čistého běhu `docker compose down -v && docker compose up -d`.
 
-## Fáze 2 — Část 2: Elastic Stack (25 b)  ⟵ *tady jsme*
-- [ ] **2a** Data do `data/` (6 souborů / 3 kolekce, propojitelné) + Python analýza + `requirements.txt`.
-- [ ] **2b** `docker-compose.yml`: Elasticsearch + Kibana + Logstash + **setup služba** (hesla `elastic`/`kibana_system` z `.env`, role+uživatel pro Logstash, TLS jen při víc uzlech), healthchecky, heap limity.
-- [ ] **2c** Composable index templates (`elk/logstash/template/*.json`) + Logstash pipelines (`elk/logstash/pipeline/*.conf`, 1 soubor = 1 pipeline) + `pipelines.yml`; output s `template`/`template_name`/`template_overwrite`/`manage_template`.
-- [ ] **2d** Ověření rozložení: `GET _cat/indices?v`, `_cat/shards?v`, `_cat/allocation?v` + interpretace (yellow/UNASSIGNED na 1 uzlu).
-- [ ] **2e** `elk/queries/queries.txt`: **≥5 Query DSL** (filtr, třídění, wildcard, ≥2 pokročilé) + **≥1 ES|QL** s porovnáním.
-- [ ] **2f** **Dashboard v Kibaně, ≥8 vizualizací** (Lens; ≥4 grafy různých typů + 1 heatmapa kat×kat×metrika) → export NDJSON do `results/` + jednorázová služba pro **auto-import** dashboardu.
-- [ ] **2g** `README.md` (Úvod, Data, Konfigurace, Dotazy, Vizualizace, Závěr, AI, Zdroje) + `HOWTO.md` + `results/README.md` + `results/HOWTO.md`.
-- [ ] **2h** Ověření čistého běhu `docker compose down -v && docker compose up -d`.
+## Fáze 2 — Část 2: Elastic Stack (25 b)  ✅ (zbývá revize autorkou)
+- [x] **2a** Data do `data/` (6 souborů / 3 kolekce, propojitelné) + Python analýza + `requirements.txt`.
+- [x] **2b** `docker-compose.yml`: Elasticsearch + Kibana + Logstash + **setup služba** (hesla `elastic`/`kibana_system` z `.env`, role+uživatel pro Logstash, TLS jen při víc uzlech), healthchecky, heap limity.
+- [x] **2c** Composable index templates (`elk/logstash/template/*.json`) + Logstash pipelines (`elk/logstash/pipeline/*.conf`, 1 soubor = 1 pipeline) + `pipelines.yml`; output s `template`/`template_name`/`template_overwrite`/`manage_template`.
+- [x] **2d** Ověření rozložení: `GET _cat/indices?v`, `_cat/shards?v`, `_cat/allocation?v` + interpretace (yellow/UNASSIGNED na 1 uzlu).
+- [x] **2e** `elk/queries/queries.txt`: **≥5 Query DSL** (filtr, třídění, wildcard, ≥2 pokročilé) + **≥1 ES|QL** s porovnáním.
+- [x] **2f** **Dashboard v Kibaně, ≥8 vizualizací** (Lens; ≥4 grafy různých typů + 1 heatmapa kat×kat×metrika) → export NDJSON do `results/` + jednorázová služba pro **auto-import** dashboardu.
+- [x] **2g** `README.md` (Úvod, Data, Konfigurace, Dotazy, Vizualizace, Závěr, AI, Zdroje) + `HOWTO.md` + `results/README.md` + `results/HOWTO.md`.
+- [x] **2h** Ověření čistého běhu `docker compose down -v && docker compose up -d`.
 
-## Fáze 3 — Kompletace a příprava na obhajobu
+## Fáze 3 — Kompletace a příprava na obhajobu  ⟵ *tady jsme*
 - [ ] Prohlášení o použití AI v obou README (co, jak, co jsem opravoval).
 - [ ] Zdroje a nástroje abecedně v obou částech.
 - [ ] Finální čistý běh obou částí + kontrola limitu 100 MB/soubor.
@@ -57,4 +57,5 @@
 - **Volba DB (část 1):** MongoDB **8.2.12** (8.3.x a 8.0.x nenastartují na jádře ≥ 6.19, SERVER-121912).
 - **Datové sady:** _čeká._ Navrhnu konkrétní kandidáty po volbě DB a témat.
 - **Git remote:** `git@github.com:Moncicak/NoSQLProject.git` (privátní), větev `main`.
+- **Část 2 – k revizi autorkou:** Prohlášení o AI v README (TODO), projít dashboard v Kibaně (případně upravit a znovu exportovat).
 - **Část 1 – k revizi autorkou:** sekce Prohlášení o použití AI v README (TODO), schéma `docs/architektura.drawio`.
