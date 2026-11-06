@@ -21,7 +21,7 @@ let k = 0;
 stats('write w:1',               () => coll.insertOne(doc(k++), { writeConcern: { w: 1 } }));
 stats('write w:1, j:true',       () => coll.insertOne(doc(k++), { writeConcern: { w: 1, j: true } }));
 stats('write w:"majority"',      () => coll.insertOne(doc(k++), { writeConcern: { w: "majority" } }));
-stats('write w:3 (všechny)',     () => coll.insertOne(doc(k++), { writeConcern: { w: 3 } }));
+stats('write w:3 (všechny, bez j)',    () => coll.insertOne(doc(k++), { writeConcern: { w: 3 } }));
 stats('write w:3, j:true',       () => coll.insertOne(doc(k++), { writeConcern: { w: 3, j: true } }));
 
 const ids = coll.find({}, { _id: 1 }).limit(RUNS).toArray().map(d => d._id);
