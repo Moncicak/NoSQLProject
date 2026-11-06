@@ -10,3 +10,7 @@ config.reload.automatic: false
 
 # Úroveň logů: info stačí (chyby parsování se logují jako warn).
 log.level: info
+
+# Pořadí událostí nehraje roli (dokumenty mají deterministické ID); vypnutí odstraní
+# zbytečné řazení u pipeline s 1 workerem.
+pipeline.ordered: false

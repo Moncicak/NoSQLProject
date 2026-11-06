@@ -18,3 +18,8 @@ xpack.encryptedSavedObjects.encryptionKey: ${KIBANA_ENCRYPTION_KEY}
 # Bez telemetrie a bez úvodní obrazovky „Welcome to Elastic“.
 telemetry.optIn: false
 telemetry.allowChangingOptInStatus: false
+
+# Časy letů jsou MÍSTNÍ časy letišť uložené bez časového pásma (jako UTC) – zobrazovat
+# je v UTC, jinak by je Kibana posunula podle pásma prohlížeče.
+uiSettings.overrides:
+  "dateFormat:tz": "UTC"
