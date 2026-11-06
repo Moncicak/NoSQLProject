@@ -1,0 +1,1023 @@
+#####################################################################################
+# 2. část – Elastic Stack: dotazy nad daty letecké dopravy v USA
+#
+# Formát: konzole Kibana Dev Tools (http://localhost:5601/app/dev_tools#/console).
+# Každý blok "METODA cesta + JSON tělo" lze do konzole vložit a spustit bez úprav
+# (přihlášení jako elastic, viz HOWTO.md). Z příkazové řádky lze stejný dotaz poslat
+# curl -u elastic:<heslo> -H 'Content-Type: application/json' localhost:9200/<cesta> -d '<tělo>'.
+#
+# Indexy: flights (117 118 letů, leden + červenec 2025, 10% vzorek BTS),
+#         airports (86 343 letišť + 48 411 drah, OurAirports),
+#         airlines (6 161 společností + 67 663 linek, OpenFlights 2014).
+# Parametr filter_path v cestě jen zkracuje odpověď (nemění výsledek dotazu).
+# Výstupy pocházejí z čistého spuštění (docker compose down -v && up -d) 2026-11-06.
+#
+# Přehled požadavků zadání:
+#   bool/filter ............ Q1, Q2, Q3, Q5, Q6
+#   třídění ................ Q1 (sort), Q3 (sort), Q2 (bucket_sort), Q6 (order podle sub-agregace)
+#   wildcard ............... Q3
+#   pokročilé .............. Q2 (bucket_script, bucket_sort, date_histogram), Q3 (fulltext
+#                            s fuzziness + analyzér asciifolding), Q4 (range, histogram,
+#                            percentiles), Q5 (cumulative_sum, derivative, bucket_selector),
+#                            Q6 (cardinality, bucket_script)
+#   ES|QL .................. Q7 (STATS … BY, EVAL; srovnání s Q2), Q8 (LOOKUP JOIN)
+#####################################################################################
+
+
+#====================================================================================
+# Dotaz 1 – Nejvíce zpožděné odpolední a večerní lety z Chicaga O'Hare v červenci
+#====================================================================================
+# Zadání: Najdi 5 letů z ORD v červenci 2025 s plánovaným odletem od 15:00, které
+#   přiletěly se zpožděním ≥ 15 min (bez zrušených a odkloněných), seřazené od
+#   největšího zpoždění. Zároveň zjisti, jaké byly hlavní příčiny zpoždění těchto letů
+#   a jejich průměrné zpoždění.
+#
+# Příkaz:
+GET flights/_search?filter_path=hits.total,hits.hits._source,aggregations
+{
+  "size": 5,
+  "_source": [
+    "flight_date",
+    "airline_name",
+    "flight_number",
+    "route",
+    "crs_dep_time",
+    "dep_delay",
+    "arr_delay",
+    "main_delay_cause"
+  ],
+  "track_total_hits": true,
+  "query": {
+    "bool": {
+      "filter": [
+        {
+          "term": {
+            "origin": "ORD"
+          }
+        },
+        {
+          "term": {
+            "month": "2025-07"
+          }
+        },
+        {
+          "range": {
+            "dep_hour": {
+              "gte": 15
+            }
+          }
+        },
+        {
+          "term": {
+            "arr_delayed_15": true
+          }
+        }
+      ],
+      "must_not": [
+        {
+          "term": {
+            "cancelled": true
+          }
+        },
+        {
+          "term": {
+            "diverted": true
+          }
+        }
+      ]
+    }
+  },
+  "sort": [
+    {
+      "arr_delay": "desc"
+    },
+    {
+      "@timestamp": "asc"
+    }
+  ],
+  "aggs": {
+    "pricina": {
+      "terms": {
+        "field": "main_delay_cause",
+        "size": 5
+      },
+      "aggs": {
+        "prumer_zpozdeni": {
+          "avg": {
+            "field": "arr_delay"
+          }
+        }
+      }
+    }
+  }
+}
+#
+# Výstup:
+# {
+#   "hits": {
+#     "total": {
+#       "value": 618,
+#       "relation": "eq"
+#     },
+#     "hits": [
+#       {
+#         "_source": {
+#           "main_delay_cause": "carrier",
+#           "airline_name": "American Airlines",
+#           "route": "ORD-DCA",
+#           "flight_number": "2999",
+#           "flight_date": "2025-07-09",
+#           "arr_delay": 1264,
+#           "crs_dep_time": 1749,
+#           "dep_delay": 1262
+#         }
+#       },
+#       {
+#         "_source": {
+#           "main_delay_cause": "carrier",
+#           "airline_name": "American Airlines",
+#           "route": "ORD-SEA",
+#           "flight_number": "3105",
+#           "flight_date": "2025-07-17",
+#           "arr_delay": 1025,
+#           "crs_dep_time": 1749,
+#           "dep_delay": 1030
+#         }
+#       },
+#       {
+#         "_source": {
+#           "main_delay_cause": "carrier",
+#           "airline_name": "United Airlines",
+#           "route": "ORD-STL",
+#           "flight_number": "1361",
+#           "flight_date": "2025-07-01",
+#           "arr_delay": 870,
+#           "crs_dep_time": 2120,
+#           "dep_delay": 887
+#         }
+#       },
+#       {
+#         "_source": {
+#           "main_delay_cause": "late_aircraft",
+#           "airline_name": "United Airlines",
+#           "route": "ORD-SAT",
+#           "flight_number": "2148",
+#           "flight_date": "2025-07-11",
+#           "arr_delay": 819,
+#           "crs_dep_time": 1940,
+#           "dep_delay": 833
+#         }
+#       },
+#       {
+#         "_source": {
+#           "main_delay_cause": "carrier",
+#           "airline_name": "American Airlines",
+#           "route": "ORD-MCI",
+#           "flight_number": "453",
+#           "flight_date": "2025-07-25",
+#           "arr_delay": 778,
+#           "crs_dep_time": 1859,
+#           "dep_delay": 774
+#         }
+#       }
+#     ]
+#   },
+#   "aggregations": {
+#     "pricina": {
+#       "doc_count_error_upper_bound": 0,
+#       "sum_other_doc_count": 0,
+#       "buckets": [
+#         {
+#           "key": "late_aircraft",
+#           "doc_count": 286,
+#           "prumer_zpozdeni": {
+#             "value": 93.26923076923077
+#           }
+#         },
+#         {
+#           "key": "carrier",
+#           "doc_count": 164,
+#           "prumer_zpozdeni": {
+#             "value": 94.21341463414635
+#           }
+#         },
+#         {
+#           "key": "nas",
+#           "doc_count": 115,
+#           "prumer_zpozdeni": {
+#             "value": 62.00869565217391
+#           }
+#         },
+#         {
+#           "key": "weather",
+#           "doc_count": 53,
+#           "prumer_zpozdeni": {
+#             "value": 133.81132075471697
+#           }
+#         }
+#       ]
+#     }
+#   }
+# }
+#
+# Vysvětlení:
+#   - bool.filter obsahuje 4 podmínky bez výpočtu skóre (výsledek se může cachovat):
+#     term na keyword poli origin a month, range na čísle dep_hour, term na boolean
+#     arr_delayed_15. must_not vyřadí zrušené a odkloněné lety (u nich zpoždění
+#     příletu nedává smysl).
+#   - sort: primárně arr_delay sestupně, při shodě podle času odletu; řazení podle pole
+#     používá doc values (sloupcové uložení), ne skóre.
+#   - track_total_hits: true vrátí přesný počet všech shod (618), i když se zobrazí jen 5.
+#   - Agregace terms nad main_delay_cause běží nad VŠEMI 618 shodami, ne jen nad 5
+#     vrácenými; vnořená avg počítá průměrné zpoždění pro každou příčinu.
+#   - main_delay_cause dopočítává pipeline Logstashe (ruby filtr) jako příčinu
+#     s největším počtem minut z 5 polí BTS (carrier, weather, nas, security, late_aircraft).
+# Interpretace:
+#   - V červencovém vzorku má ORD odpoledne a večer 618 výrazně zpožděných letů.
+#     Extrémy (až 21 h) způsobil dopravce (carrier) – typicky technická závada nebo
+#     chybějící posádka.
+#   - Nejčastější příčinou je ale late_aircraft (286 z 618): letadlo přiletělo pozdě
+#     z předchozího letu a zpoždění se řetězí. Proto zpoždění během dne roste (viz Q4).
+#   - Počasí (weather) je méně časté (53), ale způsobuje nejdelší průměrná zpoždění (134 min).
+
+
+#====================================================================================
+# Dotaz 2 – Spolehlivost dopravců: podíl zpožděných příletů celkem a po měsících
+#====================================================================================
+# Zadání: Pro každého dopravce spočítej počet uskutečněných letů, počet a podíl letů
+#   se zpožděním příletu ≥ 15 min, průměrné zpoždění příletu a totéž rozdělené na leden
+#   a červenec. Dopravce seřaď od nejméně spolehlivého.
+#
+# Příkaz:
+GET flights/_search?filter_path=aggregations
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "must_not": [
+        {
+          "term": {
+            "cancelled": true
+          }
+        },
+        {
+          "term": {
+            "diverted": true
+          }
+        }
+      ]
+    }
+  },
+  "aggs": {
+    "dopravce": {
+      "terms": {
+        "field": "airline_name",
+        "size": 20
+      },
+      "aggs": {
+        "zpozdene": {
+          "filter": {
+            "term": {
+              "arr_delayed_15": true
+            }
+          }
+        },
+        "prumer_prilet": {
+          "avg": {
+            "field": "arr_delay"
+          }
+        },
+        "podil_zpozdenych_pct": {
+          "bucket_script": {
+            "buckets_path": {
+              "z": "zpozdene._count",
+              "n": "_count"
+            },
+            "script": "Math.round(params.z * 1000.0 / params.n) / 10.0"
+          }
+        },
+        "mesic": {
+          "date_histogram": {
+            "field": "@timestamp",
+            "calendar_interval": "month",
+            "format": "yyyy-MM",
+            "min_doc_count": 1
+          },
+          "aggs": {
+            "zpozdene": {
+              "filter": {
+                "term": {
+                  "arr_delayed_15": true
+                }
+              }
+            },
+            "pct": {
+              "bucket_script": {
+                "buckets_path": {
+                  "z": "zpozdene._count",
+                  "n": "_count"
+                },
+                "script": "Math.round(params.z * 1000.0 / params.n) / 10.0"
+              }
+            }
+          }
+        },
+        "razeni": {
+          "bucket_sort": {
+            "sort": [
+              {
+                "podil_zpozdenych_pct": {
+                  "order": "desc"
+                }
+              }
+            ]
+          }
+        }
+      }
+    }
+  }
+}
+#
+# Výstup (první 3 a poslední ze 14 dopravců):
+# {
+#   "aggregations": {
+#     "dopravce": { "buckets": [
+#       {"key": "Frontier Airlines", "doc_count": 3075, "zpozdene": {"doc_count": 932}, "prumer_prilet": {"value": 18.0}, "mesic": {"buckets": [{"key_as_string": "2025-01", "key": 1735689600000, "doc_count": 1503, "zpozdene": {"doc_count": 408}, "pct": {"value": 27.1}}, {"key_as_string": "2025-07", "key": 1751328000000, "doc_count": 1572, "zpozdene": {"doc_count": 524}, "pct": {"value": 33.3}}]}, "podil_zpozdenych_pct": {"value": 30.3}},
+#       {"key": "JetBlue Airways", "doc_count": 3673, "zpozdene": {"doc_count": 1107}, "prumer_prilet": {"value": 16.7}, "mesic": {"buckets": [{"key_as_string": "2025-01", "key": 1735689600000, "doc_count": 1721, "zpozdene": {"doc_count": 421}, "pct": {"value": 24.5}}, {"key_as_string": "2025-07", "key": 1751328000000, "doc_count": 1952, "zpozdene": {"doc_count": 686}, "pct": {"value": 35.1}}]}, "podil_zpozdenych_pct": {"value": 30.1}},
+#       {"key": "American Airlines", "doc_count": 15720, "zpozdene": {"doc_count": 4371}, "prumer_prilet": {"value": 17.5}, "mesic": {"buckets": [{"key_as_string": "2025-01", "key": 1735689600000, "doc_count": 7255, "zpozdene": {"doc_count": 1381}, "pct": {"value": 19.0}}, {"key_as_string": "2025-07", "key": 1751328000000, "doc_count": 8465, "zpozdene": {"doc_count": 2990}, "pct": {"value": 35.3}}]}, "podil_zpozdenych_pct": {"value": 27.8}},
+#       ... (10 dalších bucketů vynecháno) ...
+#       {"key": "Hawaiian Airlines", "doc_count": 1343, "zpozdene": {"doc_count": 230}, "prumer_prilet": {"value": 7.7}, "mesic": {"buckets": [{"key_as_string": "2025-01", "key": 1735689600000, "doc_count": 650, "zpozdene": {"doc_count": 88}, "pct": {"value": 13.5}}, {"key_as_string": "2025-07", "key": 1751328000000, "doc_count": 693, "zpozdene": {"doc_count": 142}, "pct": {"value": 20.5}}]}, "podil_zpozdenych_pct": {"value": 17.1}}
+#     ]}
+#   }
+# }
+# (celkem 14 bucketů = 14 dopravců)
+#
+# Vysvětlení:
+#   - Dotaz nevrací dokumenty (size: 0), jen agregace. bool.must_not vyřadí zrušené
+#     a odkloněné lety.
+#   - terms (bucket) rozdělí lety podle airline_name (keyword, obohaceno v Logstashi
+#     přes translate filtr z kódu dopravce).
+#   - Uvnitř: filter (bucket) spočítá zpožděné lety, avg (metrika) průměrné zpoždění.
+#   - bucket_script (pipeline agregace) z hodnot téhož bucketu spočítá podíl v %:
+#     buckets_path odkazuje na počet v sub-agregaci (zpozdene._count) a na počet
+#     dokumentů bucketu (_count); výpočet je skript Painless.
+#   - date_histogram (calendar_interval month) rozdělí lety dopravce na leden/červenec,
+#     opět s bucket_script pro podíl.
+#   - bucket_sort (pipeline) seřadí buckety terms podle VYPOČTENÉ hodnoty
+#     podil_zpozdenych_pct – podle výsledku bucket_script nejde řadit v "order" terms.
+# Interpretace:
+#   - Nejméně spolehliví jsou nízkonákladoví Frontier (30,3 %) a JetBlue (30,1 %),
+#     nejspolehlivější Hawaiian (17,1 %), který létá hlavně mezi ostrovy s krátkými lety.
+#   - U všech dopravců je červenec horší než leden (American 19,0 % → 35,3 %, Southwest
+#     15,7 % → 29,3 %): letní špička znamená plnější letadla, bouřky a přetížení sítě.
+#   - Průměrné zpoždění je u velkých dopravců nízké (Alaska 6 min) i při ~25 % zpožděných
+#     letů, protože většina letů přiletí dřív a vyrovná průměr – proto je podíl ≥ 15 min
+#     výstižnější metrika než průměr.
+
+
+#====================================================================================
+# Dotaz 3 – Hledání letiště podle neúplného a chybně napsaného názvu
+#====================================================================================
+# Zadání: Uživatel hledá velké nebo střední brazilské letiště a napíše
+#   "Sao Paolo internacional" (bez diakritiky, s překlepy, portugalsky). Najdi letiště
+#   s ICAO kódem začínajícím "SB" (brazilská letiště s pravidelnou dopravou) seřazená
+#   podle relevance.
+#
+# Příkaz:
+GET airports/_search?filter_path=hits.total,hits.hits._score,hits.hits._source
+{
+  "size": 8,
+  "_source": [
+    "name",
+    "municipality",
+    "iata_code",
+    "icao_code",
+    "type",
+    "iso_country"
+  ],
+  "query": {
+    "bool": {
+      "must": [
+        {
+          "match": {
+            "name": {
+              "query": "Sao Paolo internacional",
+              "fuzziness": "AUTO",
+              "operator": "or",
+              "minimum_should_match": "2"
+            }
+          }
+        }
+      ],
+      "filter": [
+        {
+          "term": {
+            "record_type": "airport"
+          }
+        },
+        {
+          "wildcard": {
+            "icao_code": {
+              "value": "SB*"
+            }
+          }
+        },
+        {
+          "terms": {
+            "type": [
+              "large_airport",
+              "medium_airport"
+            ]
+          }
+        }
+      ]
+    }
+  },
+  "sort": [
+    "_score",
+    {
+      "name.keyword": "asc"
+    }
+  ]
+}
+#
+# Výstup:
+# {
+#   "hits": {
+#     "total": {
+#       "value": 3,
+#       "relation": "eq"
+#     },
+#     "hits": [
+#       {
+#         "_score": 8.9360895,
+#         "_source": {
+#           "iata_code": "JHF",
+#           "name": "São Paulo Catarina Executive Airport",
+#           "iso_country": "BR",
+#           "icao_code": "SBJH",
+#           "municipality": "São Roque",
+#           "type": "medium_airport"
+#         }
+#       },
+#       {
+#         "_score": 8.4689,
+#         "_source": {
+#           "iata_code": "GRU",
+#           "name": "São Paulo/Guarulhos–Governor André Franco Montoro International Airport",
+#           "iso_country": "BR",
+#           "icao_code": "SBGR",
+#           "municipality": "São Paulo",
+#           "type": "large_airport"
+#         }
+#       },
+#       {
+#         "_score": 3.812727,
+#         "_source": {
+#           "iata_code": "NAT",
+#           "name": "Rio Grande do Norte/São Gonçalo do Amarante–Governador Aluízio Alves International Airport",
+#           "iso_country": "BR",
+#           "icao_code": "SBSG",
+#           "municipality": "Natal",
+#           "type": "large_airport"
+#         }
+#       }
+#     ]
+#   }
+# }
+#
+# Vysvětlení:
+#   - match na poli name (type text) je fulltextový dotaz: text dotazu se rozloží na
+#     tokeny stejným analyzérem jako uložená data. Pole name používá vlastní analyzér
+#     name_folding z index šablony (standard tokenizer + lowercase + asciifolding), takže
+#     "São" se uloží jako "sao" a dotaz "Sao" se shoduje.
+#   - fuzziness: AUTO povolí podle délky slova 0–2 editace (Levenshteinova vzdálenost):
+#     "paolo" → "paulo" (1 záměna), "internacional" → "international" (1 záměna).
+#   - operator or + minimum_should_match 2: musí se shodovat alespoň 2 ze 3 slov.
+#   - filter: term record_type (jen letiště, ne dráhy – obě jsou v indexu airports),
+#     wildcard na keyword icao_code (SB* = brazilská letiště ICAO), terms na typ letiště.
+#     Filtry neovlivňují skóre.
+#   - sort: nejprve _score (relevance BM25), při shodě abecedně podle name.keyword.
+# Interpretace:
+#   - Nalezena 3 letiště, mezi nimi hlavní letiště São Paula Guarulhos (GRU), přestože
+#     dotaz obsahoval 2 překlepy a žádnou diakritiku.
+#   - Nejvýš je menší São Paulo Catarina (SBJH): krátký název = vyšší váha shody
+#     (normalizace délky pole v BM25). Letiště Congonhas (SBSP) chybí – jeho název
+#     "Congonhas–Deputado Freitas Nobre Airport" neobsahuje ani jedno z hledaných slov;
+#     fulltext hledá v názvu, ne ve městě.
+
+
+#====================================================================================
+# Dotaz 4 – Rozložení zpoždění odletů a jeho vývoj během dne
+#====================================================================================
+# Zadání: Rozděl všechny odlety podle velikosti zpoždění do kategorií (dříve, 0–14 min,
+#   15–59 min, 1–3 h, 3 h a více) a pro tříhodinová okna plánovaného odletu spočítej
+#   medián, 90. a 99. percentil zpoždění a počet odletů zpožděných ≥ 15 min.
+#
+# Příkaz:
+GET flights/_search?filter_path=aggregations
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "filter": [
+        {
+          "exists": {
+            "field": "dep_delay"
+          }
+        }
+      ]
+    }
+  },
+  "aggs": {
+    "kategorie_zpozdeni": {
+      "range": {
+        "field": "dep_delay",
+        "ranges": [
+          {
+            "key": "dříve",
+            "to": 0
+          },
+          {
+            "key": "0–14 min",
+            "from": 0,
+            "to": 15
+          },
+          {
+            "key": "15–59 min",
+            "from": 15,
+            "to": 60
+          },
+          {
+            "key": "1–3 h",
+            "from": 60,
+            "to": 180
+          },
+          {
+            "key": "3 h+",
+            "from": 180
+          }
+        ]
+      }
+    },
+    "hodina_odletu": {
+      "histogram": {
+        "field": "dep_hour",
+        "interval": 3,
+        "min_doc_count": 1
+      },
+      "aggs": {
+        "percentily": {
+          "percentiles": {
+            "field": "dep_delay",
+            "percents": [
+              50,
+              90,
+              99
+            ]
+          }
+        },
+        "zpozdene_15": {
+          "filter": {
+            "term": {
+              "dep_delayed_15": true
+            }
+          }
+        }
+      }
+    }
+  }
+}
+#
+# Výstup (každý bucket na 1 řádku):
+# {
+#   "aggregations": {
+#     "kategorie_zpozdeni": { "buckets": [
+#       {"key": "dříve", "to": 0.0, "doc_count": 63305},
+#       {"key": "0–14 min", "from": 0.0, "to": 15.0, "doc_count": 23505},
+#       {"key": "15–59 min", "from": 15.0, "to": 60.0, "doc_count": 16681},
+#       {"key": "1–3 h", "from": 60.0, "to": 180.0, "doc_count": 8276},
+#       {"key": "3 h+", "from": 180.0, "doc_count": 2263}
+#     ]},
+#     "hodina_odletu": { "buckets": [
+#       {"key": 0.0, "doc_count": 272, "zpozdene_15": {"doc_count": 73}, "percentily": {"values": {"50.0": -1.0, "90.0": 47.6, "99.0": 187.3}}},
+#       {"key": 3.0, "doc_count": 3206, "zpozdene_15": {"doc_count": 266}, "percentily": {"values": {"50.0": -4.1, "90.0": 10.9, "99.0": 286.0}}},
+#       {"key": 6.0, "doc_count": 24128, "zpozdene_15": {"doc_count": 2619}, "percentily": {"values": {"50.0": -3.9, "90.0": 18.1, "99.0": 189.4}}},
+#       {"key": 9.0, "doc_count": 20942, "zpozdene_15": {"doc_count": 3803}, "percentily": {"values": {"50.0": -2.2, "90.0": 34.4, "99.0": 205.2}}},
+#       {"key": 12.0, "doc_count": 20411, "zpozdene_15": {"doc_count": 5136}, "percentily": {"values": {"50.0": -0.8, "90.0": 54.0, "99.0": 263.7}}},
+#       {"key": 15.0, "doc_count": 20008, "zpozdene_15": {"doc_count": 6258}, "percentily": {"values": {"50.0": 1.1, "90.0": 75.7, "99.0": 288.6}}},
+#       {"key": 18.0, "doc_count": 17825, "zpozdene_15": {"doc_count": 6587}, "percentily": {"values": {"50.0": 4.2, "90.0": 88.8, "99.0": 282.6}}},
+#       {"key": 21.0, "doc_count": 7238, "zpozdene_15": {"doc_count": 2478}, "percentily": {"values": {"50.0": 1.9, "90.0": 80.2, "99.0": 288.5}}}
+#     ]}
+#   }
+# }
+# (percentily zaokrouhleny na 1 desetinné místo kvůli čitelnosti)
+#
+# Vysvětlení:
+#   - filter exists vynechá lety bez zpoždění odletu (zrušené před odletem).
+#   - range agregace (bucket) rozdělí lety do pojmenovaných intervalů dep_delay
+#     (from včetně, to bez); klíče jsou vlastní popisky.
+#   - histogram (bucket) nad dep_hour s intervalem 3 vytvoří okna 0–2, 3–5, … 21–23 h
+#     (dep_hour je hodina plánovaného odletu v místním čase, dopočítaná v Logstashi).
+#   - percentiles (metrika) počítá percentily algoritmem TDigest (přibližně, s malou
+#     chybou u extrémů). Medián je robustnější než průměr, protože zpoždění mají dlouhý
+#     pravý chvost (až desítky hodin).
+#   - filter zpozdene_15 v každém okně spočítá zpožděné odlety.
+# Interpretace:
+#   - Z 114 030 odletů odlétá 55,5 % dřív, než je plán, 20,6 % se zpožděním do 15 min;
+#     zpožděno ≥ 15 min je 23,9 %, přes 3 hodiny 2,0 %.
+#   - Zpoždění se během dne kumuluje: ranní okno 6–8 h má medián −3,9 min a 11 %
+#     zpožděných, večerní 18–20 h medián +4,2 min a 37 % zpožděných. 90. percentil
+#     roste z 18 na 89 minut – navazuje na late_aircraft z Q1 (zpoždění se přenáší
+#     z letu na let). Pro spolehlivý let je nejlepší ranní odlet.
+
+
+#====================================================================================
+# Dotaz 5 – Dny s nejvíce zrušenými lety v lednu: kumulativní součet a změna
+#====================================================================================
+# Zadání: Pro každý den ledna 2025 spočítej počet zrušených letů, kumulativní počet od
+#   začátku měsíce, změnu proti předchozímu dni a nejčastější důvod; vypiš jen dny
+#   s alespoň 150 zrušenými lety (ve vzorku).
+#
+# Příkaz:
+GET flights/_search?filter_path=aggregations.dny.buckets.key_as_string,aggregations.dny.buckets.doc_count,aggregations.dny.buckets.storna_kumulativne,aggregations.dny.buckets.zmena_proti_vcerejsku,aggregations.dny.buckets.pricina.buckets
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "filter": [
+        {
+          "term": {
+            "cancelled": true
+          }
+        },
+        {
+          "term": {
+            "month": "2025-01"
+          }
+        }
+      ]
+    }
+  },
+  "aggs": {
+    "dny": {
+      "date_histogram": {
+        "field": "@timestamp",
+        "calendar_interval": "day",
+        "format": "yyyy-MM-dd"
+      },
+      "aggs": {
+        "pricina": {
+          "terms": {
+            "field": "cancellation_reason",
+            "size": 1
+          }
+        },
+        "storna_kumulativne": {
+          "cumulative_sum": {
+            "buckets_path": "_count"
+          }
+        },
+        "zmena_proti_vcerejsku": {
+          "derivative": {
+            "buckets_path": "_count"
+          }
+        },
+        "jen_spicky": {
+          "bucket_selector": {
+            "buckets_path": {
+              "n": "_count"
+            },
+            "script": "params.n >= 150"
+          }
+        }
+      }
+    }
+  }
+}
+#
+# Výstup:
+# {
+#   "aggregations": {
+#     "dny": {
+#       "buckets": [
+#         {
+#           "key_as_string": "2025-01-06",
+#           "doc_count": 166,
+#           "pricina": {
+#             "buckets": [
+#               {
+#                 "key": "weather",
+#                 "doc_count": 151
+#               }
+#             ]
+#           },
+#           "storna_kumulativne": {
+#             "value": 329.0
+#           },
+#           "zmena_proti_vcerejsku": {
+#             "value": 39.0
+#           }
+#         },
+#         {
+#           "key_as_string": "2025-01-09",
+#           "doc_count": 187,
+#           "pricina": {
+#             "buckets": [
+#               {
+#                 "key": "weather",
+#                 "doc_count": 183
+#               }
+#             ]
+#           },
+#           "storna_kumulativne": {
+#             "value": 572.0
+#           },
+#           "zmena_proti_vcerejsku": {
+#             "value": 177.0
+#           }
+#         },
+#         {
+#           "key_as_string": "2025-01-10",
+#           "doc_count": 295,
+#           "pricina": {
+#             "buckets": [
+#               {
+#                 "key": "weather",
+#                 "doc_count": 282
+#               }
+#             ]
+#           },
+#           "storna_kumulativne": {
+#             "value": 867.0
+#           },
+#           "zmena_proti_vcerejsku": {
+#             "value": 108.0
+#           }
+#         },
+#         {
+#           "key_as_string": "2025-01-21",
+#           "doc_count": 173,
+#           "pricina": {
+#             "buckets": [
+#               {
+#                 "key": "weather",
+#                 "doc_count": 170
+#               }
+#             ]
+#           },
+#           "storna_kumulativne": {
+#             "value": 1261.0
+#           },
+#           "zmena_proti_vcerejsku": {
+#             "value": 125.0
+#           }
+#         }
+#       ]
+#     }
+#   }
+# }
+#
+# Vysvětlení:
+#   - bool.filter: jen zrušené lety v lednu (term na month je levnější než range na datu).
+#   - date_histogram po dnech (calendar_interval day) – bucket pro každý den.
+#   - terms size 1 = nejčastější důvod zrušení v daném dni.
+#   - cumulative_sum a derivative jsou pipeline agregace nad sousedními buckety
+#     histogramu: průběžný součet a rozdíl proti předchozímu dni.
+#   - bucket_selector (pipeline) odstraní buckety s méně než 150 storny. Vyhodnocuje se
+#     AŽ PO výpočtu cumulative_sum a derivative, proto kumulativní hodnoty zahrnují
+#     i skryté dny (např. k 6. 1. je kumulativně 329, ačkoli zobrazený je jen tento den).
+# Interpretace:
+#   - Lednová storna se soustřeďují do několika dnů a téměř vždy kvůli počasí: 6. 1.
+#     (zimní bouře ve středu a na východě USA), 9.–10. 1. (zimní bouře na jihu USA – Atlanta,
+#     Dallas; 10. 1. je nejhorší den měsíce) a 21. 1. (sníh na pobřeží Mexického zálivu).
+#   - Tyto 4 dny tvoří 821 z 1 600 lednových storen ve vzorku (51 %).
+
+
+#====================================================================================
+# Dotaz 6 – Největší letecké uzly podle počtu přímých destinací (kolekce airlines)
+#====================================================================================
+# Zadání: Z linek (record_type route) bez mezipřistání a bez codeshare najdi 10 letišť
+#   s nejvíce různými cílovými destinacemi; uveď počet linek, počet různých dopravců,
+#   3 nejčastější typy letadel a průměrný počet linek na destinaci.
+#
+# Příkaz:
+GET airlines/_search?filter_path=aggregations
+{
+  "size": 0,
+  "query": {
+    "bool": {
+      "filter": [
+        {
+          "term": {
+            "record_type": "route"
+          }
+        },
+        {
+          "term": {
+            "stops": 0
+          }
+        }
+      ],
+      "must_not": [
+        {
+          "term": {
+            "codeshare": true
+          }
+        }
+      ]
+    }
+  },
+  "aggs": {
+    "hub": {
+      "terms": {
+        "field": "src",
+        "size": 10,
+        "order": {
+          "cilove_destinace": "desc"
+        }
+      },
+      "aggs": {
+        "cilove_destinace": {
+          "cardinality": {
+            "field": "dst"
+          }
+        },
+        "dopravci": {
+          "cardinality": {
+            "field": "airline"
+          }
+        },
+        "nejcastejsi_letadla": {
+          "terms": {
+            "field": "equipment",
+            "size": 3
+          }
+        },
+        "linek_na_destinaci": {
+          "bucket_script": {
+            "buckets_path": {
+              "l": "_count",
+              "d": "cilove_destinace"
+            },
+            "script": "Math.round(params.l * 100.0 / params.d) / 100.0"
+          }
+        }
+      }
+    }
+  }
+}
+#
+# Výstup (každý hub na 1 řádku):
+# {
+#   "aggregations": {
+#     "hub": { "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [
+#       {"key": "CDG", "doc_count": 369, "cilove_destinace": {"value": 237}, "dopravci": {"value": 104}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 359, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 103}, {"key": "319", "doc_count": 93}, {"key": "321", "doc_count": 43}]}, "linek_na_destinaci": {"value": 1.56}},
+#       {"key": "IST", "doc_count": 339, "cilove_destinace": {"value": 227}, "dopravci": {"value": 60}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 267, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 141}, {"key": "738", "doc_count": 134}, {"key": "321", "doc_count": 95}]}, "linek_na_destinaci": {"value": 1.49}},
+#       {"key": "FRA", "doc_count": 347, "cilove_destinace": {"value": 225}, "dopravci": {"value": 90}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 404, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 76}, {"key": "319", "doc_count": 73}, {"key": "321", "doc_count": 69}]}, "linek_na_destinaci": {"value": 1.54}},
+#       {"key": "AMS", "doc_count": 308, "cilove_destinace": {"value": 213}, "dopravci": {"value": 75}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 299, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "73H", "doc_count": 55}, {"key": "320", "doc_count": 42}, {"key": "737", "doc_count": 41}]}, "linek_na_destinaci": {"value": 1.45}},
+#       {"key": "PEK", "doc_count": 409, "cilove_destinace": {"value": 206}, "dopravci": {"value": 77}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 264, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "738", "doc_count": 157}, {"key": "320", "doc_count": 81}, {"key": "321", "doc_count": 72}]}, "linek_na_destinaci": {"value": 1.99}},
+#       {"key": "DXB", "doc_count": 308, "cilove_destinace": {"value": 188}, "dopravci": {"value": 75}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 237, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "77W", "doc_count": 81}, {"key": "73H", "doc_count": 58}, {"key": "320", "doc_count": 35}]}, "linek_na_destinaci": {"value": 1.64}},
+#       {"key": "DME", "doc_count": 299, "cilove_destinace": {"value": 187}, "dopravci": {"value": 67}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 194, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 96}, {"key": "735", "doc_count": 46}, {"key": "319", "doc_count": 45}]}, "linek_na_destinaci": {"value": 1.6}},
+#       {"key": "ATL", "doc_count": 282, "cilove_destinace": {"value": 182}, "dopravci": {"value": 19}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 334, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "M88", "doc_count": 79}, {"key": "717", "doc_count": 55}, {"key": "319", "doc_count": 45}]}, "linek_na_destinaci": {"value": 1.55}},
+#       {"key": "LHR", "doc_count": 324, "cilove_destinace": {"value": 171}, "dopravci": {"value": 81}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 327, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 88}, {"key": "777", "doc_count": 66}, {"key": "319", "doc_count": 64}]}, "linek_na_destinaci": {"value": 1.89}},
+#       {"key": "DFW", "doc_count": 326, "cilove_destinace": {"value": 165}, "dopravci": {"value": 22}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 264, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "M80", "doc_count": 114}, {"key": "M83", "doc_count": 105}, {"key": "738", "doc_count": 91}]}, "linek_na_destinaci": {"value": 1.98}}
+#     ]}
+#   }
+# }
+#
+# Vysvětlení:
+#   - Index airlines obsahuje dva typy dokumentů (airline, route); filter record_type
+#     vybere jen linky, term stops: 0 přímé linky, must_not codeshare vyřadí prodej
+#     místenek na lince jiného dopravce (jinak by se linka počítala vícekrát).
+#   - terms nad src se ŘADÍ podle sub-agregace cardinality (počet různých dst) místo
+#     podle počtu dokumentů. cardinality je přibližná (HyperLogLog++), do 3 000 hodnot
+#     prakticky přesná.
+#   - equipment je pole (Logstash rozdělil "320 738" na ["320","738"]); terms nad ním
+#     počítá každý typ letadla zvlášť.
+#   - bucket_script vydělí počet linek počtem destinací.
+#   - doc_count_error_upper_bound -1 znamená, že ES chybu při řazení podle sub-agregace
+#     neumí odhadnout; index má ale 1 shard, takže výsledek je přesný.
+# Interpretace:
+#   - Podle stavu 2014 má nejvíce přímých destinací Paříž CDG (237), Istanbul IST (227),
+#     Frankfurt FRA (225) a Amsterdam AMS (213) – evropské přestupní uzly s mnoha
+#     dopravci (60–104).
+#   - Americké uzly ATL a DFW mají podobně destinací (182, 165), ale jen 19–22 dopravců:
+#     jsou to huby jednoho dominantního dopravce (Delta, American). Typy letadel M88/M80
+#     (MD-80) ukazují stáří dat (2014).
+
+
+#====================================================================================
+# Dotaz 7 – ES|QL: spolehlivost dopravců (srovnání s Query DSL v Q2)
+#====================================================================================
+# Zadání: Stejná otázka jako Q2 (bez rozdělení po měsících): pro každého dopravce
+#   počet uskutečněných letů, počet a podíl zpožděných ≥ 15 min a průměrné zpoždění.
+#
+# Příkaz:
+POST _query?format=txt
+{
+  "query": """
+FROM flights
+| WHERE cancelled == false AND diverted == false
+| EVAL delayed = CASE(arr_delayed_15, 1, 0)
+| STATS flights = COUNT(*), delayed = SUM(delayed), avg_arr_delay = ROUND(AVG(arr_delay), 1) BY airline_name
+| EVAL delayed_pct = ROUND(100.0 * delayed / flights, 1)
+| SORT delayed_pct DESC
+| KEEP airline_name, flights, delayed, delayed_pct, avg_arr_delay
+  """
+}
+#
+# Výstup:
+#    airline_name   |    flights    |    delayed    |  delayed_pct  | avg_arr_delay
+# ------------------+---------------+---------------+---------------+---------------
+# Frontier Airlines |3075           |932            |30.3           |18.0
+# JetBlue Airways   |3673           |1107           |30.1           |16.7
+# American Airlines |15720          |4371           |27.8           |17.5
+# PSA Airlines      |3891           |1064           |27.3           |17.6
+# Allegiant Air     |2300           |626            |27.2           |16.0
+# Alaska Airlines   |4045           |996            |24.6           |6.0
+# United Airlines   |12896          |3150           |24.4           |11.6
+# SkyWest           |13830          |3255           |23.5           |11.4
+# Southwest Airlines|22532          |5237           |23.2           |7.9
+# Envoy Air         |4819           |1097           |22.8           |7.6
+# Spirit Airlines   |3351           |750            |22.4           |6.0
+# Delta Air Lines   |16648          |3734           |22.4           |8.6
+# Republic Airways  |5352           |1138           |21.3           |6.6
+# Hawaiian Airlines |1343           |230            |17.1           |7.7
+#
+# Vysvětlení:
+#   - ES|QL je potrubí příkazů oddělených "|": FROM vybere index, WHERE filtruje,
+#     EVAL přidá vypočtený sloupec (CASE převede boolean na 0/1), STATS … BY seskupí
+#     a spočítá agregace, druhý EVAL spočítá podíl z výsledků STATS, SORT seřadí a KEEP
+#     vybere sloupce. Výstup je tabulka (format=txt; lze i json/csv).
+#   - Srovnání s Q2 (Query DSL):
+#       * Výsledek je shodný (Frontier 3 075 letů / 932 zpožděných / 30,3 %).
+#       * Q2 potřebuje 5 vnořených agregací (terms → filter + avg + bucket_script
+#         + bucket_sort); v ES|QL je výpočet podílu obyčejný EVAL nad výsledkem STATS
+#         a řazení podle vypočtené hodnoty je obyčejný SORT.
+#       * Query DSL vrací vnořený JSON (buckety v bucketech), ES|QL plochou tabulku –
+#         vhodnější pro export a čtení.
+#       * Query DSL umí věci, které ES|QL zatím nemá nebo jinak: vrátit zároveň
+#         dokumenty a agregace (Q1), pipeline agregace nad sousedními buckety
+#         (derivative, cumulative_sum v Q5), relevanci fulltextu se skóre (Q3).
+#       * ES|QL běží na vlastním výpočetním enginu (bloky sloupcových dat), Query DSL
+#         přes agregační framework; pro jednoduché seskupení jsou oba rychlé.
+# Interpretace: viz Q2 – Frontier a JetBlue nejhorší, Hawaiian nejlepší.
+
+
+#====================================================================================
+# Dotaz 8 – ES|QL s LOOKUP JOIN: letiště s nejhorší spolehlivostí odletů (propojení kolekcí)
+#====================================================================================
+# Zadání: Pro letiště s alespoň 1 000 odlety ve vzorku spočítej podíl odletů zpožděných
+#   ≥ 15 min a průměrnou dobu pojíždění (taxi out) a doplň název, město a nadmořskou
+#   výšku letiště z kolekce airports. Vypiš 10 nejhorších.
+#
+# Příkaz:
+POST _query?format=txt
+{
+  "query": """
+FROM flights
+| WHERE cancelled == false
+| STATS departures = COUNT(*), dep_delayed = SUM(CASE(dep_delayed_15, 1, 0)), avg_taxi_out = ROUND(AVG(taxi_out), 1) BY origin
+| WHERE departures >= 1000
+| EVAL dep_delayed_pct = ROUND(100.0 * dep_delayed / departures, 1), iata_code = origin
+| LOOKUP JOIN airports ON iata_code
+| KEEP iata_code, name, municipality, elevation_ft, departures, dep_delayed_pct, avg_taxi_out
+| SORT dep_delayed_pct DESC
+| LIMIT 10
+  """
+}
+#
+# Výstup:
+#    iata_code   |                            name                            |  municipality   | elevation_ft  |  departures   |dep_delayed_pct| avg_taxi_out
+# ---------------+------------------------------------------------------------+-----------------+---------------+---------------+---------------+---------------
+# DFW            |Dallas Fort Worth International Airport                     |Dallas-Fort Worth|607            |5251           |30.7           |19.9
+# BWI            |Baltimore/Washington International Thurgood Marshall Airport|Baltimore        |146            |1529           |30.0           |16.4
+# DEN            |Denver International Airport                                |Denver           |5431           |5306           |29.8           |21.5
+# MDW            |Chicago Midway International Airport                        |Chicago          |620            |1265           |29.2           |15.9
+# ORD            |Chicago O'Hare International Airport                        |Chicago          |680            |5116           |29.1           |25.7
+# MCO            |Orlando International Airport                               |Orlando          |96             |2647           |28.6           |18.9
+# IAH            |George Bush Intercontinental Airport                        |Houston          |97             |1829           |28.1           |20.5
+# DAL            |Dallas Love Field                                           |Dallas           |487            |1185           |27.7           |12.7
+# BNA            |Nashville International Airport                             |Nashville        |599            |1641           |27.2           |16.7
+# ATL            |Hartsfield Jackson Atlanta International Airport            |Atlanta          |1026           |5038           |27.1           |18.4
+#
+# Vysvětlení:
+#   - STATS … BY origin spočítá metriky po letištích odletu, WHERE po STATS filtruje
+#     výsledné skupiny (obdoba SQL HAVING).
+#   - EVAL iata_code = origin vytvoří sloupec se STEJNÝM názvem jako klíč v indexu
+#     airports – LOOKUP JOIN spojuje podle shodného názvu pole.
+#   - LOOKUP JOIN airports ON iata_code připojí ke každému řádku pole z dokumentu
+#     letiště se stejným iata_code (left join; dráhy pole iata_code nemají, takže se
+#     nepřipojí). Pravý index musí být v režimu index.mode: lookup – je to nastaveno
+#     v šabloně airports.json (1 shard, replikován na každý uzel, aby join proběhl
+#     lokálně).
+#   - V Query DSL ekvivalent neexistuje: Elasticsearch nemá join mezi indexy, výsledek
+#     by se musel spojit v aplikaci (2 dotazy) nebo denormalizovat při importu
+#     (např. Logstash translate/elasticsearch filtr).
+# Interpretace:
+#   - Nejhorší jsou velké uzly: Dallas/Fort Worth (30,7 %), Denver (29,8 %) a oba
+#     chicagské (O'Hare, Midway ~29 %), ale také Baltimore (30,0 %) – základna
+#     Southwestu, kde se zpoždění řetězí kvůli krátkým obrátkám.
+#   - O'Hare má nejdelší pojíždění (25,7 min v průměru): přetížené dráhy a fronty na
+#     vzlet. Nadmořská výška (Denver 5 431 ft) na spolehlivost zjevný vliv nemá.
