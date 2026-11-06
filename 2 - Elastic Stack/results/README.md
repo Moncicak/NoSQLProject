@@ -161,7 +161,7 @@ Ve všech vizualizacích se pracuje s poli, která připravila pipeline Logstash
   - **Leden:** stejný trend, ale mnohem plošší (3,5 → 12,9 min).
   - Rozdíl mezi měsíci tedy vzniká hlavně odpoledne a večer, kdy se v létě nabaluje
     zpoždění z bouřek a přetížení.
-  - Výkyvy mezi 0 a 4 h jsou šum: odletů v té době je ve vzorku jen 106 (leden) a
+  - Výkyvy mezi 0 a 3 h jsou šum: odletů v té době je ve vzorku jen 106 (leden) a
     178 (červenec), takže jeden velmi zpožděný let změní průměr o desítky minut.
 - **Jak jsem k ní dospěla:**
   - hodina dne je uspořádaná veličina a čára dobře ukazuje trend;
@@ -230,8 +230,10 @@ Ve všech vizualizacích se pracuje s poli, která připravila pipeline Logstash
   - počet letišť s pravidelnou dopravou (OurAirports, `scheduled_service = true`);
   - hierarchie kontinent → typ letiště; plocha obdélníku odpovídá počtu.
 - **Jak jí rozumím:**
-  - Nejvíce letišť s pravidelnou dopravou má Asie (1 308) a Severní Amerika (1 288),
+  - Nejvíce letišť s pravidelnou dopravou má Asie (1 313) a Severní Amerika (1 290),
     pak Evropa (600), Oceánie (393), Afrika (388) a Jižní Amerika (352).
+    Treemapa zobrazuje 5 nejčastějších typů v každém kontinentu, proto má Asie v grafu
+    1 308 a Severní Amerika 1 288 (několik letišť jiného typu se nezobrazí).
   - Struktura se liší:
     - v Severní Americe je mezi nimi poměrně hodně malých letišť (296) i vodních
       základen (80);

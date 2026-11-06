@@ -6,7 +6,7 @@
 #   es-setup       – jednorázově: hesla elastic + kibana_system, role a uživatel Logstashe
 #   logstash       – 6 pipeline (1 soubor = 1 pipeline) -> indexy flights, airports, airlines
 #   kibana         – vizualizace, Dev Tools
-#   kibana-setup   – jednorázově: nastavení Kibany + import dashboardu (results/*.ndjson)
+#   kibana-setup   – jednorázově: import dashboardu (results/*.ndjson); časové pásmo UTC je v kibana.yml
 #
 # Pořadí: elasticsearch (healthy) -> es-setup (completed) -> logstash + kibana (healthy)
 #         -> kibana-setup (completed). Žádný pevný sleep.

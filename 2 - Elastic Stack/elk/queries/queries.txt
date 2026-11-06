@@ -13,7 +13,7 @@
 # Výstupy pocházejí z čistého spuštění (docker compose down -v && up -d) 2026-11-06.
 #
 # Přehled požadavků zadání:
-#   bool/filter ............ Q1, Q2, Q3, Q5, Q6
+#   bool/filter ............ Q1, Q3, Q5, Q6 (Q2 používá bool/must_not)
 #   třídění ................ Q1 (sort), Q3 (sort), Q2 (bucket_sort), Q6 (order podle sub-agregace)
 #   wildcard ............... Q3
 #   pokročilé .............. Q2 (bucket_script, bucket_sort, date_histogram), Q3 (fulltext
@@ -872,16 +872,16 @@ GET airlines/_search?filter_path=aggregations
 # {
 #   "aggregations": {
 #     "hub": { "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [
-#       {"key": "CDG", "doc_count": 369, "cilove_destinace": {"value": 237}, "dopravci": {"value": 104}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 359, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 103}, {"key": "319", "doc_count": 93}, {"key": "321", "doc_count": 43}]}, "linek_na_destinaci": {"value": 1.56}},
-#       {"key": "IST", "doc_count": 339, "cilove_destinace": {"value": 227}, "dopravci": {"value": 60}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 267, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 141}, {"key": "738", "doc_count": 134}, {"key": "321", "doc_count": 95}]}, "linek_na_destinaci": {"value": 1.49}},
-#       {"key": "FRA", "doc_count": 347, "cilove_destinace": {"value": 225}, "dopravci": {"value": 90}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 404, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 76}, {"key": "319", "doc_count": 73}, {"key": "321", "doc_count": 69}]}, "linek_na_destinaci": {"value": 1.54}},
-#       {"key": "AMS", "doc_count": 308, "cilove_destinace": {"value": 213}, "dopravci": {"value": 75}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 299, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "73H", "doc_count": 55}, {"key": "320", "doc_count": 42}, {"key": "737", "doc_count": 41}]}, "linek_na_destinaci": {"value": 1.45}},
-#       {"key": "PEK", "doc_count": 409, "cilove_destinace": {"value": 206}, "dopravci": {"value": 77}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 264, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "738", "doc_count": 157}, {"key": "320", "doc_count": 81}, {"key": "321", "doc_count": 72}]}, "linek_na_destinaci": {"value": 1.99}},
-#       {"key": "DXB", "doc_count": 308, "cilove_destinace": {"value": 188}, "dopravci": {"value": 75}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 237, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "77W", "doc_count": 81}, {"key": "73H", "doc_count": 58}, {"key": "320", "doc_count": 35}]}, "linek_na_destinaci": {"value": 1.64}},
-#       {"key": "DME", "doc_count": 299, "cilove_destinace": {"value": 187}, "dopravci": {"value": 67}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 194, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 96}, {"key": "735", "doc_count": 46}, {"key": "319", "doc_count": 45}]}, "linek_na_destinaci": {"value": 1.6}},
-#       {"key": "ATL", "doc_count": 282, "cilove_destinace": {"value": 182}, "dopravci": {"value": 19}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 334, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "M88", "doc_count": 79}, {"key": "717", "doc_count": 55}, {"key": "319", "doc_count": 45}]}, "linek_na_destinaci": {"value": 1.55}},
-#       {"key": "LHR", "doc_count": 324, "cilove_destinace": {"value": 171}, "dopravci": {"value": 81}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 327, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "320", "doc_count": 88}, {"key": "777", "doc_count": 66}, {"key": "319", "doc_count": 64}]}, "linek_na_destinaci": {"value": 1.89}},
-#       {"key": "DFW", "doc_count": 326, "cilove_destinace": {"value": 165}, "dopravci": {"value": 22}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 264, "doc_count_error_upper_bound": -1, "sum_other_doc_count": 49744, "buckets": [{"key": "M80", "doc_count": 114}, {"key": "M83", "doc_count": 105}, {"key": "738", "doc_count": 91}]}, "linek_na_destinaci": {"value": 1.98}}
+#       {"key": "CDG", "doc_count": 369, "cilove_destinace": {"value": 237}, "dopravci": {"value": 104}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 359, "buckets": [{"key": "320", "doc_count": 103}, {"key": "319", "doc_count": 93}, {"key": "321", "doc_count": 43}]}, "linek_na_destinaci": {"value": 1.56}},
+#       {"key": "IST", "doc_count": 339, "cilove_destinace": {"value": 227}, "dopravci": {"value": 60}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 267, "buckets": [{"key": "320", "doc_count": 141}, {"key": "738", "doc_count": 134}, {"key": "321", "doc_count": 95}]}, "linek_na_destinaci": {"value": 1.49}},
+#       {"key": "FRA", "doc_count": 347, "cilove_destinace": {"value": 225}, "dopravci": {"value": 90}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 404, "buckets": [{"key": "320", "doc_count": 76}, {"key": "319", "doc_count": 73}, {"key": "321", "doc_count": 69}]}, "linek_na_destinaci": {"value": 1.54}},
+#       {"key": "AMS", "doc_count": 308, "cilove_destinace": {"value": 213}, "dopravci": {"value": 75}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 299, "buckets": [{"key": "73H", "doc_count": 55}, {"key": "320", "doc_count": 42}, {"key": "737", "doc_count": 41}]}, "linek_na_destinaci": {"value": 1.45}},
+#       {"key": "PEK", "doc_count": 409, "cilove_destinace": {"value": 206}, "dopravci": {"value": 77}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 264, "buckets": [{"key": "738", "doc_count": 157}, {"key": "320", "doc_count": 81}, {"key": "321", "doc_count": 72}]}, "linek_na_destinaci": {"value": 1.99}},
+#       {"key": "DXB", "doc_count": 308, "cilove_destinace": {"value": 188}, "dopravci": {"value": 75}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 237, "buckets": [{"key": "77W", "doc_count": 81}, {"key": "73H", "doc_count": 58}, {"key": "320", "doc_count": 35}]}, "linek_na_destinaci": {"value": 1.64}},
+#       {"key": "DME", "doc_count": 299, "cilove_destinace": {"value": 187}, "dopravci": {"value": 67}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 194, "buckets": [{"key": "320", "doc_count": 96}, {"key": "735", "doc_count": 46}, {"key": "319", "doc_count": 45}]}, "linek_na_destinaci": {"value": 1.6}},
+#       {"key": "ATL", "doc_count": 282, "cilove_destinace": {"value": 182}, "dopravci": {"value": 19}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 334, "buckets": [{"key": "M88", "doc_count": 79}, {"key": "717", "doc_count": 55}, {"key": "319", "doc_count": 45}]}, "linek_na_destinaci": {"value": 1.55}},
+#       {"key": "LHR", "doc_count": 324, "cilove_destinace": {"value": 171}, "dopravci": {"value": 81}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 327, "buckets": [{"key": "320", "doc_count": 88}, {"key": "777", "doc_count": 66}, {"key": "319", "doc_count": 64}]}, "linek_na_destinaci": {"value": 1.89}},
+#       {"key": "DFW", "doc_count": 326, "cilove_destinace": {"value": 165}, "dopravci": {"value": 22}, "nejcastejsi_letadla": {"doc_count_error_upper_bound": 0, "sum_other_doc_count": 264, "buckets": [{"key": "M80", "doc_count": 114}, {"key": "M83", "doc_count": 105}, {"key": "738", "doc_count": 91}]}, "linek_na_destinaci": {"value": 1.98}}
 #     ]}
 #   }
 # }
@@ -1010,8 +1010,8 @@ FROM flights
 #   - LOOKUP JOIN airports ON iata_code připojí ke každému řádku pole z dokumentu
 #     letiště se stejným iata_code (left join; dráhy pole iata_code nemají, takže se
 #     nepřipojí). Pravý index musí být v režimu index.mode: lookup – je to nastaveno
-#     v šabloně airports.json (1 shard, replikován na každý uzel, aby join proběhl
-#     lokálně).
+#     v šabloně airports.json (index v režimu lookup musí mít právě 1 primární shard,
+#     aby šel celý připojit ke každému řádku).
 #   - V Query DSL ekvivalent neexistuje: Elasticsearch nemá join mezi indexy, výsledek
 #     by se musel spojit v aplikaci (2 dotazy) nebo denormalizovat při importu
 #     (např. Logstash translate/elasticsearch filtr).

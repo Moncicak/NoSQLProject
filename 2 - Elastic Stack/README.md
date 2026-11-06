@@ -236,7 +236,8 @@ sdílí obě pipeline kolekce. Legacy `_template` se nepoužívá.
 - **`keyword`**: kódy a kategorie (`airline`, `origin`, `status`, `iata_code`, `type`…).
   Slouží k přesnému filtrování, agregacím a řazení.
 - **`text`** + podpole **`keyword`**: názvy a města (`name`, `origin_city`,
-  `municipality`). Fulltext jde na `text`, agregace na `.keyword`; `ignore_above: 256`
+  `municipality`). Fulltext jde na `text`, agregace na `.keyword`; u názvů letišť a dopravců
+  `ignore_above: 256`
   nevytváří keyword z extrémně dlouhých hodnot.
 - **Číselné typy podle rozsahu:**
   - `byte`: den v týdnu, hodina, mezipřistání;
@@ -403,11 +404,12 @@ elasticsearch {
 | Služba | Halda JVM | Limit kontejneru | Naměřeno | Zdůvodnění |
 |---|---|---|---|---|
 | elasticsearch | `ES_HEAP=1g` (`-Xms1g -Xmx1g`) | 2 GB | ~1,7 GB | Halda ≤ 50 % paměti kontejneru, zbytek pro Lucene a souborovou cache; ~80 MB indexů se vejde do paměti. Xms = Xmx, aby se halda za běhu nezvětšovala. |
-| logstash | `LS_HEAP=512m` | 1,5 GB | ~1,3 GB | 6 malých pipeline s dávkou 1 000 událostí se vejde do 512 MB haldy. Zbytek tvoří JRuby, metaspace a buffery mimo haldu. S limitem 1 GB Logstash opakovaně narážel na hranici (`memory.events max`), proto 1,5 GB. |
+| logstash | `LS_HEAP=512m` | 1,5 GB | 1,3–1,5 GB (bez OOM) | 6 malých pipeline s dávkou 1 000 událostí se vejde do 512 MB haldy. Zbytek tvoří JRuby, metaspace a buffery mimo haldu. S limitem 1 GB Logstash opakovaně narážel na hranici (`memory.events max`), proto 1,5 GB. |
 | kibana | (Node.js) | 1,5 GB | ~1,3 GB | Kibana 9 při startu vytváří systémové indexy a pluginy. S 1 GB byla těsně u limitu. |
 
-Součet limitů je 5 GB, řešení tedy běží na stroji s 16 GB RAM i současně s 1. částí
-(13 GB limitů, skutečně ~3,5 GB).
+Součet limitů je 5 GB, skutečná spotřeba ~4,3 GB, řešení tedy běží na stroji s 16 GB RAM.
+Se současně spuštěnou 1. částí by součet limitů byl 18 GB (skutečná spotřeba obou
+částí ~8 GB); na 16 GB stroji je proto vhodné části spouštět postupně.
 
 ## 4. Popis docker-compose.yml
 

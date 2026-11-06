@@ -33,7 +33,7 @@ api() {
 
 # 0) čekání na podmínku: cluster odpovídá a je alespoň yellow (ne pevný sleep)
 until curl -s -u "elastic:${ELASTIC_PASSWORD}" \
-      "$ES/_cluster/health?wait_for_status=yellow&timeout=5s" | grep -q '"status"'; do
+      "$ES/_cluster/health?wait_for_status=yellow&timeout=5s" | grep -Eq '"status":"(green|yellow)"'; do
   log "čekám na Elasticsearch ..."
   sleep 2
 done

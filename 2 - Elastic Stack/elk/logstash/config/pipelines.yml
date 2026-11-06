@@ -5,7 +5,8 @@
 #   kolekce airlines -> index airlines : airlines, routes
 #
 # pipeline.workers: 1 – data jsou malá (do ~120 tis. řádků na soubor) a 6 pipeline běží
-#   souběžně; víc vláken by jen soupeřilo o 1 CPU limitu a haldu 512 MB.
+#   souběžně; víc vláken by jen soupeřilo o CPU s Elasticsearchem a Kibanou
+#   a o haldu 512 MB, import přitom trvá jen desítky sekund.
 # pipeline.batch.size: 1000 – méně, větších bulk požadavků do ES (výchozí 125);
 #   1000 řádků CSV je v haldě zanedbatelných pár MB.
 # -----------------------------------------------------------------------------
