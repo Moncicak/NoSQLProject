@@ -59,7 +59,10 @@ x-shardsvr: &shardsvr
   deploy:
     resources:
       limits:
-        memory: 1536m
+        # WiredTiger cache 0.5 GB (mongod-shardsvr.conf) + režie procesu (spojení,
+        # agregace, indexy při importu). Naměřená špička ~400 MB => 1 GB s rezervou;
+        # součet limitů všech služeb (13.5 GB) se tak vejde do 16 GB RAM.
+        memory: 1g
 
 x-init: &init-common
   image: mongo:${MONGO_VERSION}
@@ -327,6 +330,10 @@ services:
       - "${COMPASS_PORT}:8080"
     depends_on:
       init-cluster: {condition: service_completed_successfully}
+    deploy:
+      resources:
+        limits:
+          memory: 512m    # Node.js server GUI; naměřeno ~150 MB
 
 # -----------------------------------------------------------------------------
 networks:

@@ -26,16 +26,16 @@
 - [x] Založit `git init` + předepsanou adresářovou strukturu obou částí.
 - [x] `.gitignore` (min. `.env`) hotov. [ ] vzory `.env.example`, volba verzí obrazů — při stavbě compose.
 
-## Fáze 1 — Část 1: NoSQL databáze (25 b)  ⟵ *tady jsme*
+## Fáze 1 — Část 1: NoSQL databáze (25 b)  ✅ (zbývá revize autorkou)
 - [x] **1a** Data do `data/` + Python analýza v Jupyter notebooku (Pandas) + `requirements.txt`. ✅
 - [x] **1b** `docker-compose.yml`: cluster ≥3 uzly, healthchecky, `depends_on` podmínky, limity paměti (+ heap u JVM), `.env`.
 - [x] **1c** Init služby (idempotentní): inicializace clusteru/replikace, uživatelé + zabezpečení, sharding/partitioning, import dat.
 - [x] **1d** `scripts/check.sh` — stav clusteru + počty záznamů na uzlech, spustitelný v kontejneru.
-- [ ] **1e** `queries.txt`: **15 netriviálních navazujících dotazů** (vč. **3** cluster/výpadek/konzistence + **povinný dotaz dle DB**), každý se zadáním, příkazem, výstupem, vysvětlením, interpretací.
-- [ ] **1f** `README.md` (Úvod, Architektura, Případ užití, Výhody/nevýhody, **CAP+PACELC s měřením**, Další specifika, Dataset, Závěr, Prohlášení o AI, Zdroje) + `HOWTO.md` + draw.io schéma.
+- [x] **1e** `queries.txt`: **15 netriviálních navazujících dotazů** (vč. **3** cluster/výpadek/konzistence + **povinný dotaz dle DB**), každý se zadáním, příkazem, výstupem, vysvětlením, interpretací.
+- [x] **1f** `README.md` (Úvod, Architektura, Případ užití, Výhody/nevýhody, **CAP+PACELC s měřením**, Další specifika, Dataset, Závěr, Prohlášení o AI, Zdroje) + `HOWTO.md` + draw.io schéma.
 - [x] **1g** Ověření čistého běhu `docker compose down -v && docker compose up -d`.
 
-## Fáze 2 — Část 2: Elastic Stack (25 b)
+## Fáze 2 — Část 2: Elastic Stack (25 b)  ⟵ *tady jsme*
 - [ ] **2a** Data do `data/` (6 souborů / 3 kolekce, propojitelné) + Python analýza + `requirements.txt`.
 - [ ] **2b** `docker-compose.yml`: Elasticsearch + Kibana + Logstash + **setup služba** (hesla `elastic`/`kibana_system` z `.env`, role+uživatel pro Logstash, TLS jen při víc uzlech), healthchecky, heap limity.
 - [ ] **2c** Composable index templates (`elk/logstash/template/*.json`) + Logstash pipelines (`elk/logstash/pipeline/*.conf`, 1 soubor = 1 pipeline) + `pipelines.yml`; output s `template`/`template_name`/`template_overwrite`/`manage_template`.
@@ -56,4 +56,5 @@
 ## Otevřené otázky / rozhodnutí
 - **Volba DB (část 1):** MongoDB **8.2.12** (8.3.x a 8.0.x nenastartují na jádře ≥ 6.19, SERVER-121912).
 - **Datové sady:** _čeká._ Navrhnu konkrétní kandidáty po volbě DB a témat.
-- **Git remote:** repo pro odevzdání (GitHub?) — vyřešíme, až budeme mít kostru.
+- **Git remote:** `git@github.com:Moncicak/NoSQLProject.git` (privátní), větev `main`.
+- **Část 1 – k revizi autorkou:** sekce Prohlášení o použití AI v README (TODO), schéma `docs/architektura.drawio`.
