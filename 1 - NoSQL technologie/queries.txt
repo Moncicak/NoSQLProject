@@ -1094,7 +1094,10 @@ Vysvětlení:
     nový PRIMARY – volba trvala 9,9 s. 2 ze 3 je většina, takže zápis s w:majority
     projde (13 ms) a čtení z PRIMARY také.
   - Krok 2: zůstane 1 uzel z 3 – bez většiny nemůže být PRIMARY, uzel zůstává SECONDARY.
-      * zápis selže po vypršení wtimeoutu 15 s (mongos nenajde primár shard2rs);
+      * zápis selže po ~15 s: mongos čeká, zda se v shard2rs neobjeví primár, a pak
+        vrátí chybu „Could not find host matching read preference { mode: "primary" }“.
+        Zápis se k žádnému uzlu nedostal, takže se neuplatní ani wtimeout (shoda
+        s jeho hodnotou 15 s je náhodná) – nejde o writeConcernError, ale o chybu směrování;
       * čtení z primary vyprší (maxTimeMS 8 s);
       * secondaryPreferred + readConcern "local" také vyprší: uzel byl dříve
         restartován a nemá v cache filtering metadata (které chunky shard vlastní);

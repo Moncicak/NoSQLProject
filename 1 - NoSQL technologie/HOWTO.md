@@ -7,7 +7,7 @@ Popis řešení je v [README.md](README.md), dotazy v [queries.txt](queries.txt)
 | | Minimum | Otestováno |
 |---|---|---|
 | Platforma | x86_64 (Linux, Windows/macOS s Docker Desktop) | Fedora 43, jádro Linux 7.0.10, x86_64, 16 CPU |
-| RAM | **16 GB** (součet limitů kontejnerů 13,5 GB, skutečná spotřeba ~3,5 GB) | 60 GB |
+| RAM | **16 GB** (součet limitů kontejnerů 13 GB, skutečná spotřeba ~3,5 GB) | 60 GB |
 | Docker | Docker Engine 24+ s Compose v2 (podpora `depends_on.condition`, `deploy.resources`) | Docker 29.5.2, Compose 5.0.2 |
 | Disk | ~3 GB (obrazy `mongo` 1,3 GB + `compass-web` 0,6 GB, data ~200 MB) | |
 | Volné porty | 27017 (mongos), 8081 (Compass Web) – lze změnit v `.env` | |

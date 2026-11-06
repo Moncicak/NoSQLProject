@@ -125,7 +125,7 @@ velikost WiredTiger cache.
 
 Bez explicitní `cacheSizeGB` by si každý `mongod` vzal 50 % z (limit − 1 GB), minimálně
 0,25 GB – výchozí hodnota se odvozuje z limitu kontejneru, ale explicitní nastavení
-je předvídatelné. Součet limitů je **13,5 GB**, skutečná spotřeba celého clusteru je
+je předvídatelné. Součet limitů je **13 GB** (3 × 1 + 9 × 1 + 0,5 + 0,5), skutečná spotřeba celého clusteru je
 kolem 3,5 GB; řešení tedy běží na stroji s 16 GB RAM.
 
 ### 3.4 Sharding
@@ -168,7 +168,7 @@ kapitola 8.
 | `orders` | `{ order_purchase_timestamp: 1 }` | časové výřezy; kandidát monotónního klíče pro `analyzeShardKey` |
 | `orders` | `{ customer_state: 1, order_status: 1 }` | reporty podle státu a stavu; kandidát nízkokardinálního klíče |
 
-**Proč to stačí:** dataset je malý (~25 MB dat), vejde se celý do WiredTiger cache, a
+**Proč to stačí:** dataset je malý (~40 MB nekomprimovaných dokumentů, ~13 MB na shard), vejde se celý do WiredTiger cache, a
 většina dotazů jsou analytické agregace přes celou kolekci, kde index nepomůže
 (stejně se čte vše). Indexy jsou tam, kde se hledá malá část dat: podle shard key
 a podle zákazníka. Každý index navíc zpomaluje zápisy a zabírá cache, proto nejsou
@@ -191,6 +191,10 @@ stahují a aplikují.
 - **Read concern:** výchozí `local` (čte se, co má uzel); pro čtení jen potvrzených dat
   `majority`.
 - **Read preference:** výchozí `primary` – čtení vlastních zápisů je konzistentní.
+- **Oplog:** velikost není nastavená, platí výchozí 5 % volného místa na disku, max.
+  50 GB (na testovacím stroji 51 200 MB). Při ~40 MB dat to pokryje výpadek uzlu
+  libovolně dlouhý; v produkci by se velikost nastavila podle objemu zápisů za den
+  (`replication.oplogSizeMB`).
 - **Volba primáru:** heartbeat každé 2 s, `electionTimeoutMillis` 10 s. Naměřená doba
   od pádu primáru do zvolení nového je ~8–10 s (Q14).
 
@@ -259,7 +263,8 @@ docker compose exec mongos1 bash /scripts/check.sh
   pojmenovaného volume `mongo-keyfile`, s právy `400` a vlastníkem uid 999 (uživatel
   `mongodb` v obrazu). Ostatní kontejnery ho mají připojený jen pro čtení.
 - **Autorizace:** `security.authorization: enabled` – bez přihlášení nelze nic číst ani
-  zapisovat (výjimkou je jen příkaz `ping` použitý v healthchecku).
+  zapisovat. Bez přihlášení projdou jen příkazy, které autentizaci nevyžadují
+  (např. `ping` použitý v healthchecku nebo `hello` pro zjištění role uzlu).
 - **Uživatelé** (přihlašovací údaje pouze z `.env`, nikde v compose ani ve skriptech
   nejsou napsané):
 
@@ -445,7 +450,7 @@ logistika, segmentace zákazníků, košíková analýza.
 - Jediný `mongos` je single point of failure pro klienty.
 - Dotazy mimo shard key (např. podle zákazníka v `orders`) jdou na všechny shardy
   (Q12 b); rozsahové dotazy na `order_id` dokonce bez indexu (Q12 c).
-- Pro ~25 MB dat je sharded cluster zbytečně složitý: 13 procesů a ~3,5 GB RAM tam,
+- Pro ~40 MB dat je sharded cluster zbytečně složitý: 13 procesů a ~3,5 GB RAM tam,
   kde by stačil jeden replica set. Smysl má jako demonstrace škálovatelnosti.
 - Bez TLS – hesla a data jdou interní sítí nešifrovaně.
 - Unikátnost lze garantovat jen u indexů s prefixem shard key (např. ne e-mail
@@ -463,8 +468,8 @@ musí mít podporu většiny. Při rozdělení sítě (P) to znamená:
 
 S nastavením `writeConcern: majority` a `readPreference: primary` se cluster chová
 jako **CP**: dává přednost konzistenci, menšinová strana není dostupná. Doloženo
-v Q14 krok 2: zbude-li 1 uzel ze 3, zápis selže po vypršení `wtimeout` a čtení
-z primáru vyprší.
+v Q14 krok 2: zbude-li 1 uzel ze 3, `mongos` nenajde primár shardu a zápis po ~15 s
+odmítne (k žádnému uzlu se nedostane), čtení z primáru vyprší.
 
 Dostupnost lze na úkor konzistence posílit nastavením klienta:
 `readPreference: secondaryPreferred` + `readConcern: "available"` vrátí data i bez
@@ -535,8 +540,9 @@ Specifika vyžadovaná zadáním pro MongoDB:
 - **Validace schématu** (`scripts/setup-collections.js`): všechny 3 kolekce mají
   `$jsonSchema` validátor zadaný při `createCollection`:
   - povinná pole (`required`), typy (`bsonType`: string, date, int, double),
-  - rozsahy (`payment_installments` 1–24, `price`, `freight_value`,
-    `payment_value` ≥ 0, `order_item_id` ≥ 1),
+  - rozsahy (`payment_installments` 1–24, `price`, `freight_value`, `payment_value` ≥ 0,
+    `order_item_id` ≥ 1). Horní mez 24 splátek je obchodní limit: data mají nanejvýš 12,
+    validátor nechává rezervu, aby rozšíření nabídky splátek nevyžadovalo změnu schématu,
   - enumy (`customer_state` 12 států, `order_status` 6 stavů, `payment_type` 4 typy,
     `product_category` 20 kategorií), regulární výraz pro e-mail;
   - `validationLevel: "strict"` (kontrolují se všechny vkládané i měněné dokumenty),
@@ -580,8 +586,8 @@ kardinalita, nevyvážený stát, monotónní čas) pro analýzu `analyzeShardKe
 | Soubor | Záznamů | Sloupců | Velikost | Kolekce |
 |---|---|---|---|---|
 | `data/customers.csv` | 15 000 | 8 | 1,5 MB | `customers` |
-| `data/orders.csv` | 50 000 | 11 | 6,3 MB | `orders` |
-| `data/order_items.csv` | 87 489 | 8 | 4,8 MB | `order_items` |
+| `data/orders.csv` | 50 000 | 11 | 6,5 MB | `orders` |
+| `data/order_items.csv` | 87 489 | 8 | 4,9 MB | `order_items` |
 
 Formát CSV (UTF-8, hlavička). Import přes `mongoimport` s typy podle
 `scripts/fields/*.fields` (`--columnsHaveTypes`): řetězce, `date` (formát
@@ -610,7 +616,8 @@ Notebook [`data/analyza_dat.ipynb`](data/analyza_dat.ipynb) (s výstupy) a kniho
 s verzemi v [`data/requirements.txt`](data/requirements.txt). Shrnutí:
 
 - **Rozměry a typy:** customers 15 000 × 8, orders 50 000 × 11, order_items 87 489 × 8;
-  typy odpovídají popisu výše.
+  typy odpovídají popisu výše až na `customer_zip_prefix`, který pandas načte jako
+  číslo (int64) – do MongoDB se importuje jako řetězec, aby se neztratily úvodní nuly.
 - **Chybějící hodnoty** jsou jen tam, kde dávají smysl: `order_delivered_customer_date`
   u 7 228 nedoručených objednávek, `order_approved_at` u 897 stornovaných objednávek
   placených boletem (platba nedorazila). Jinde žádné.

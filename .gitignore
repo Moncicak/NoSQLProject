@@ -15,3 +15,6 @@ __pycache__/
 
 # Lokální nastavení Claude Code
 .claude/settings.local.json
+
+# Studijní podklady k obhajobě (neodevzdávají se)
+obhajoba/

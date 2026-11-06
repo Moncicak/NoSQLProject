@@ -32,7 +32,7 @@ catch (e) { print("[setup] enableSharding: " + (e.codeName || e.message)); }
 
 // 2) chunkSize = 1 MB. Od MongoDB 7.0 se chunky automaticky nedělí; balancer
 //    vyvažuje podle objemu dat a hodnota chunkSize určuje práh rozdílu mezi shardy
-//    a velikost migrovaných rozsahů. Při defaultu 128 MB by u ~25 MB dat
+//    a velikost migrovaných rozsahů. Při defaultu 128 MB by u ~40 MB dat (~13 MB na shard)
 //    drobná nerovnováha mezi shardy nikdy nevyrovnávala.
 config.settings.updateOne({ _id: "chunksize" }, { $set: { value: 1 } }, { upsert: true });
 print("[setup] chunkSize nastaven na 1 MB.");

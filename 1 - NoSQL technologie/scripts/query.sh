@@ -7,7 +7,7 @@
 # Přihlašuje se jako root z .env (dotazy 11–15 potřebují clusterové role).
 # -----------------------------------------------------------------------------
 set -euo pipefail
-: "${1:?Použití: query.sh <číslo dotazu 1-15>}"
+: "${1:?Použití: query.sh <číslo dotazu 1-13 nebo 15> (dotaz 14 = scripts/failover-demo.sh na hostiteli)}"
 N=$(printf "%02d" "$((10#$1))")
 exec mongosh --host localhost:27017 --quiet \
   -u "$MONGO_ROOT_USER" -p "$MONGO_ROOT_PASSWORD" --authenticationDatabase admin \
