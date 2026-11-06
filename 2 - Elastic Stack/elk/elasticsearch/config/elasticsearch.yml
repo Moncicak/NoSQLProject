@@ -1,0 +1,26 @@
+# -----------------------------------------------------------------------------
+# Elasticsearch – jednouzlový cluster (zadání povoluje 1 uzel).
+# -----------------------------------------------------------------------------
+cluster.name: flights-elk
+node.name: es01
+
+# 1 uzel: bez hledání dalších uzlů a bez bootstrapu volby masteru
+discovery.type: single-node
+
+network.host: 0.0.0.0          # naslouchá v kontejneru na všech rozhraních
+http.port: 9200
+
+# Zabezpečení musí zůstat zapnuté (autentizace + autorizace, role, uživatelé).
+xpack.security.enabled: true
+# HTTPS je na 1 uzlu volitelné; komunikace jde přes interní Docker síť a publikovaný
+# port 9200 je určen pro lokální přístup. TLS na transportní vrstvě není potřeba,
+# protože neexistuje druhý uzel, se kterým by se komunikovalo.
+xpack.security.http.ssl.enabled: false
+xpack.security.transport.ssl.enabled: false
+
+# Bez placené licence; basic stačí pro security, Kibanu, ES|QL i LOOKUP JOIN.
+xpack.license.self_generated.type: basic
+
+# Index nesmí vzniknout automaticky jinde než u našich kolekcí (překlep v názvu indexu
+# v pipeline by jinak tiše vytvořil nový index). Systémové indexy (.*) povoleny.
+action.auto_create_index: "flights,airports,airlines,.*"

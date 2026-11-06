@@ -1,0 +1,49 @@
+{
+  "index_patterns": ["airlines"],
+  "priority": 200,
+  "_meta": {
+    "description": "Kolekce airlines: letecké společnosti a linky (OpenFlights)",
+    "managed_by": "logstash (airlines, routes)"
+  },
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 1,
+      "refresh_interval": "5s",
+      "analysis": {
+        "analyzer": {
+          "name_folding": {
+            "type": "custom",
+            "tokenizer": "standard",
+            "filter": ["lowercase", "asciifolding"]
+          }
+        }
+      }
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "record_type": { "type": "keyword" },
+        "airline_id":  { "type": "integer" },
+        "name":        { "type": "text", "analyzer": "name_folding",
+                         "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
+        "alias":       { "type": "text", "analyzer": "name_folding" },
+        "iata":        { "type": "keyword" },
+        "icao":        { "type": "keyword" },
+        "callsign":    { "type": "text", "analyzer": "name_folding",
+                         "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
+        "country":     { "type": "keyword" },
+        "active":      { "type": "boolean" },
+        "airline":     { "type": "keyword" },
+        "src":         { "type": "keyword" },
+        "src_id":      { "type": "integer" },
+        "dst":         { "type": "keyword" },
+        "dst_id":      { "type": "integer" },
+        "route":       { "type": "keyword" },
+        "codeshare":   { "type": "boolean" },
+        "stops":       { "type": "byte" },
+        "equipment":   { "type": "keyword" }
+      }
+    }
+  }
+}

@@ -1,0 +1,20 @@
+# -----------------------------------------------------------------------------
+# Kibana – webové rozhraní (Discover, Lens, Dashboards, Dev Tools).
+# Hesla a klíč se dosazují z proměnných prostředí (z .env přes docker-compose.yml).
+# -----------------------------------------------------------------------------
+server.name: kibana
+server.host: 0.0.0.0
+server.port: 5601
+
+elasticsearch.hosts: ["http://elasticsearch:9200"]
+# Kibana se k ES přihlašuje vestavěným uživatelem kibana_system (heslo nastaví es-setup).
+elasticsearch.username: kibana_system
+elasticsearch.password: ${KIBANA_SYSTEM_PASSWORD}
+
+# Klíč pro šifrování citlivých uložených objektů; bez něj Kibana některé funkce
+# (alerting, reporting) vypne a při každém startu varuje.
+xpack.encryptedSavedObjects.encryptionKey: ${KIBANA_ENCRYPTION_KEY}
+
+# Bez telemetrie a bez úvodní obrazovky „Welcome to Elastic“.
+telemetry.optIn: false
+telemetry.allowChangingOptInStatus: false

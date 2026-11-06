@@ -1,0 +1,62 @@
+{
+  "index_patterns": ["flights"],
+  "priority": 200,
+  "_meta": {
+    "description": "Kolekce flights: lety v USA (BTS On-Time Performance), 10% vzorek leden + červenec 2025",
+    "managed_by": "logstash (flights-2025-01, flights-2025-07)"
+  },
+  "template": {
+    "settings": {
+      "number_of_shards": 1,
+      "number_of_replicas": 1,
+      "refresh_interval": "5s"
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "@timestamp":          { "type": "date" },
+        "flight_date":         { "type": "date", "format": "yyyy-MM-dd" },
+        "month":               { "type": "keyword" },
+        "day_of_week":         { "type": "byte" },
+        "dep_hour":            { "type": "byte" },
+        "airline":             { "type": "keyword" },
+        "airline_name":        { "type": "keyword" },
+        "tail_number":         { "type": "keyword" },
+        "flight_number":       { "type": "keyword" },
+        "origin":              { "type": "keyword" },
+        "origin_city":         { "type": "text", "fields": { "keyword": { "type": "keyword" } } },
+        "origin_state":        { "type": "keyword" },
+        "dest":                { "type": "keyword" },
+        "dest_city":           { "type": "text", "fields": { "keyword": { "type": "keyword" } } },
+        "dest_state":          { "type": "keyword" },
+        "route":               { "type": "keyword" },
+        "crs_dep_time":        { "type": "short" },
+        "dep_time":            { "type": "short" },
+        "dep_delay":           { "type": "integer" },
+        "dep_delayed_15":      { "type": "boolean" },
+        "dep_time_blk":        { "type": "keyword" },
+        "taxi_out":            { "type": "short" },
+        "taxi_in":             { "type": "short" },
+        "crs_arr_time":        { "type": "short" },
+        "arr_time":            { "type": "short" },
+        "arr_delay":           { "type": "integer" },
+        "arr_delayed_15":      { "type": "boolean" },
+        "cancelled":           { "type": "boolean" },
+        "cancellation_code":   { "type": "keyword" },
+        "cancellation_reason": { "type": "keyword" },
+        "diverted":            { "type": "boolean" },
+        "status":              { "type": "keyword" },
+        "crs_elapsed_time":    { "type": "short" },
+        "actual_elapsed_time": { "type": "short" },
+        "air_time":            { "type": "short" },
+        "distance":            { "type": "integer" },
+        "carrier_delay":       { "type": "integer" },
+        "weather_delay":       { "type": "integer" },
+        "nas_delay":           { "type": "integer" },
+        "security_delay":      { "type": "integer" },
+        "late_aircraft_delay": { "type": "integer" },
+        "main_delay_cause":    { "type": "keyword" }
+      }
+    }
+  }
+}

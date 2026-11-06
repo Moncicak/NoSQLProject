@@ -1,0 +1,149 @@
+# =============================================================================
+# Elastic Stack – 2. část semestrální práce (letecká doprava v USA)
+#
+# Služby:
+#   elasticsearch  – 1 uzel, zabezpečení zapnuté (uživatelé, role)
+#   es-setup       – jednorázově: hesla elastic + kibana_system, role a uživatel Logstashe
+#   logstash       – 6 pipeline (1 soubor = 1 pipeline) -> indexy flights, airports, airlines
+#   kibana         – vizualizace, Dev Tools
+#   kibana-setup   – jednorázově: nastavení Kibany + import dashboardu (results/*.ndjson)
+#
+# Pořadí: elasticsearch (healthy) -> es-setup (completed) -> logstash + kibana (healthy)
+#         -> kibana-setup (completed). Žádný pevný sleep.
+# Hesla a verze pouze z .env.
+# =============================================================================
+
+name: elk-flights
+
+x-es-env: &es-auth-env
+  ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+
+services:
+
+  # ---------------------------------------------------------------------------
+  elasticsearch:
+    image: elasticsearch:${STACK_VERSION}
+    container_name: elasticsearch
+    restart: unless-stopped
+    environment:
+      <<: *es-auth-env               # bootstrap heslo uživatele elastic (1. start)
+      ES_JAVA_OPTS: "-Xms${ES_HEAP} -Xmx${ES_HEAP}"   # halda JVM, Xms = Xmx
+    volumes:
+      - ./elk/elasticsearch/config/elasticsearch.yml:/usr/share/elasticsearch/config/elasticsearch.yml:ro,z
+      - es-data:/usr/share/elasticsearch/data
+    ports:
+      - "${ES_PORT}:9200"            # REST API (Dev Tools v Kibaně, curl z hostitele)
+    networks: [elk]
+    healthcheck:
+      # zdravý = odpovídá s autentizací a cluster je alespoň yellow (repliky na 1 uzlu
+      # zůstávají UNASSIGNED, proto ne green)
+      test: ["CMD-SHELL", "curl -s -u elastic:$${ELASTIC_PASSWORD} 'http://localhost:9200/_cluster/health?timeout=2s' | grep -Eq '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    deploy:
+      resources:
+        limits:
+          memory: ${ES_MEM_LIMIT}    # halda 1 GB + mimo-haldová paměť (Lucene, page cache)
+
+  # ---------------------------------------------------------------------------
+  es-setup:
+    image: elasticsearch:${STACK_VERSION}
+    container_name: es-setup
+    restart: "no"
+    entrypoint: ["bash", "/setup/setup.sh"]
+    environment:
+      <<: *es-auth-env
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD}
+      LOGSTASH_WRITER_USER: ${LOGSTASH_WRITER_USER}
+      LOGSTASH_WRITER_PASSWORD: ${LOGSTASH_WRITER_PASSWORD}
+    volumes:
+      - ./elk/setup:/setup:ro,z
+    networks: [elk]
+    depends_on:
+      elasticsearch: {condition: service_healthy}
+
+  # ---------------------------------------------------------------------------
+  logstash:
+    image: logstash:${STACK_VERSION}
+    container_name: logstash
+    restart: unless-stopped
+    environment:
+      LS_JAVA_OPTS: "-Xms${LS_HEAP} -Xmx${LS_HEAP}"   # halda JVM
+      LOGSTASH_WRITER_USER: ${LOGSTASH_WRITER_USER}   # použito v pipeline ${...}
+      LOGSTASH_WRITER_PASSWORD: ${LOGSTASH_WRITER_PASSWORD}
+    volumes:
+      - ./elk/logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro,z
+      - ./elk/logstash/config/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro,z
+      - ./elk/logstash/pipeline:/usr/share/logstash/pipeline:ro,z
+      - ./elk/logstash/template:/usr/share/logstash/template:ro,z
+      - ./data:/usr/share/logstash/input:ro,z          # CSV soubory (jen čtení)
+      - logstash-data:/usr/share/logstash/data         # sincedb = co už bylo načteno
+    networks: [elk]
+    depends_on:
+      es-setup: {condition: service_completed_successfully}
+    healthcheck:
+      # zdravý = API odpovídá a všech 6 pipeline je načteno
+      test: ["CMD-SHELL", "curl -s http://localhost:9600/_node/pipelines | grep -o '\"flights-2025-01\"\\|\"flights-2025-07\"\\|\"airports\"\\|\"runways\"\\|\"airlines\"\\|\"routes\"' | sort -u | wc -l | grep -q '^6$'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
+    deploy:
+      resources:
+        limits:
+          memory: ${LS_MEM_LIMIT}
+
+  # ---------------------------------------------------------------------------
+  kibana:
+    image: kibana:${STACK_VERSION}
+    container_name: kibana
+    restart: unless-stopped
+    environment:
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD}   # dosazeno v kibana.yml
+      KIBANA_ENCRYPTION_KEY: ${KIBANA_ENCRYPTION_KEY}
+      <<: *es-auth-env               # jen pro healthcheck (/api/status vyžaduje přihlášení)
+    volumes:
+      - ./elk/kibana/config/kibana.yml:/usr/share/kibana/config/kibana.yml:ro,z
+      - kibana-data:/usr/share/kibana/data
+    ports:
+      - "${KIBANA_PORT}:5601"
+    networks: [elk]
+    depends_on:
+      es-setup: {condition: service_completed_successfully}
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -u elastic:$${ELASTIC_PASSWORD} http://localhost:5601/api/status | grep -q '\"level\":\"available\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 60s
+    deploy:
+      resources:
+        limits:
+          memory: ${KIBANA_MEM_LIMIT}
+
+  # ---------------------------------------------------------------------------
+  kibana-setup:
+    image: kibana:${STACK_VERSION}
+    container_name: kibana-setup
+    restart: "no"
+    entrypoint: ["bash", "/setup/kibana-setup.sh"]
+    environment:
+      <<: *es-auth-env
+    volumes:
+      - ./elk/setup:/setup:ro,z
+      - ./results:/results:ro,z
+    networks: [elk]
+    depends_on:
+      kibana: {condition: service_healthy}
+
+# -----------------------------------------------------------------------------
+networks:
+  elk:
+    driver: bridge
+
+volumes:
+  es-data:        # indexy Elasticsearch
+  logstash-data:  # sincedb a stav Logstashe
+  kibana-data:    # interní data Kibany (uložené objekty jsou v ES)

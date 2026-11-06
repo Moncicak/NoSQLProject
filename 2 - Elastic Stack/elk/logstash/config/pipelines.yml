@@ -1,0 +1,40 @@
+# -----------------------------------------------------------------------------
+# Registrace pipeline: 1 datový soubor = 1 pipeline, každá zapisuje do indexu své kolekce.
+#   kolekce flights  -> index flights  : flights-2025-01, flights-2025-07
+#   kolekce airports -> index airports : airports, runways
+#   kolekce airlines -> index airlines : airlines, routes
+#
+# pipeline.workers: 1 – data jsou malá (do ~120 tis. řádků na soubor) a 6 pipeline běží
+#   souběžně; víc vláken by jen soupeřilo o 1 CPU limitu a haldu 512 MB.
+# pipeline.batch.size: 1000 – méně, větších bulk požadavků do ES (výchozí 125);
+#   1000 řádků CSV je v haldě zanedbatelných pár MB.
+# -----------------------------------------------------------------------------
+- pipeline.id: flights-2025-01
+  path.config: "/usr/share/logstash/pipeline/flights-2025-01.conf"
+  pipeline.workers: 1
+  pipeline.batch.size: 1000
+
+- pipeline.id: flights-2025-07
+  path.config: "/usr/share/logstash/pipeline/flights-2025-07.conf"
+  pipeline.workers: 1
+  pipeline.batch.size: 1000
+
+- pipeline.id: airports
+  path.config: "/usr/share/logstash/pipeline/airports.conf"
+  pipeline.workers: 1
+  pipeline.batch.size: 1000
+
+- pipeline.id: runways
+  path.config: "/usr/share/logstash/pipeline/runways.conf"
+  pipeline.workers: 1
+  pipeline.batch.size: 1000
+
+- pipeline.id: airlines
+  path.config: "/usr/share/logstash/pipeline/airlines.conf"
+  pipeline.workers: 1
+  pipeline.batch.size: 1000
+
+- pipeline.id: routes
+  path.config: "/usr/share/logstash/pipeline/routes.conf"
+  pipeline.workers: 1
+  pipeline.batch.size: 1000

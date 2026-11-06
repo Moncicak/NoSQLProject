@@ -192,8 +192,9 @@ stahují a aplikují.
   `majority`.
 - **Read preference:** výchozí `primary` – čtení vlastních zápisů je konzistentní.
 - **Oplog:** velikost není nastavená, platí výchozí 5 % volného místa na disku, max.
-  50 GB (na testovacím stroji 51 200 MB). Při ~40 MB dat to pokryje výpadek uzlu
-  libovolně dlouhý; v produkci by se velikost nastavila podle objemu zápisů za den
+  50 GB (na testovacím stroji 51 200 MB). Při ~40 MB dat oplog pojme historii zápisů za velmi
+  dlouhou dobu, takže se vrácený uzel dorovná i po dlouhém výpadku (při překročení
+  oplogu by musel provést úplnou počáteční synchronizaci); v produkci by se velikost nastavila podle objemu zápisů za den
   (`replication.oplogSizeMB`).
 - **Volba primáru:** heartbeat každé 2 s, `electionTimeoutMillis` 10 s. Naměřená doba
   od pádu primáru do zvolení nového je ~8–10 s (Q14).

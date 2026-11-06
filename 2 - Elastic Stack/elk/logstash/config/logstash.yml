@@ -1,0 +1,12 @@
+# -----------------------------------------------------------------------------
+# Logstash – globální nastavení. Pipeline jsou definované v pipelines.yml.
+# -----------------------------------------------------------------------------
+# HTTP API (port 9600, jen interně) – používá ho healthcheck (/_node/pipelines).
+api.http.host: 0.0.0.0
+api.http.port: 9600
+
+# Pipeline se nenačítají znovu při změně souboru – import je jednorázový.
+config.reload.automatic: false
+
+# Úroveň logů: info stačí (chyby parsování se logují jako warn).
+log.level: info

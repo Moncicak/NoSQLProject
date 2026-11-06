@@ -1,0 +1,57 @@
+{
+  "index_patterns": ["airports"],
+  "priority": 200,
+  "_meta": {
+    "description": "Kolekce airports: letiště a dráhy (OurAirports); index v režimu lookup pro ES|QL LOOKUP JOIN",
+    "managed_by": "logstash (airports, runways)"
+  },
+  "template": {
+    "settings": {
+      "index.mode": "lookup",
+      "number_of_shards": 1,
+      "refresh_interval": "5s",
+      "analysis": {
+        "analyzer": {
+          "name_folding": {
+            "type": "custom",
+            "tokenizer": "standard",
+            "filter": ["lowercase", "asciifolding"]
+          }
+        }
+      }
+    },
+    "mappings": {
+      "dynamic": "strict",
+      "properties": {
+        "record_type":       { "type": "keyword" },
+        "id":                { "type": "long" },
+        "ident":             { "type": "keyword" },
+        "type":              { "type": "keyword" },
+        "name":              { "type": "text", "analyzer": "name_folding",
+                               "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
+        "location":          { "type": "geo_point" },
+        "elevation_ft":      { "type": "integer" },
+        "continent":         { "type": "keyword" },
+        "iso_country":       { "type": "keyword" },
+        "iso_region":        { "type": "keyword" },
+        "municipality":      { "type": "text", "analyzer": "name_folding",
+                               "fields": { "keyword": { "type": "keyword", "ignore_above": 256 } } },
+        "scheduled_service": { "type": "boolean" },
+        "icao_code":         { "type": "keyword" },
+        "iata_code":         { "type": "keyword" },
+        "gps_code":          { "type": "keyword" },
+        "airport_ref":       { "type": "long" },
+        "airport_ident":     { "type": "keyword" },
+        "length_ft":         { "type": "integer" },
+        "width_ft":          { "type": "integer" },
+        "surface":           { "type": "keyword" },
+        "surface_category":  { "type": "keyword" },
+        "lighted":           { "type": "boolean" },
+        "closed":            { "type": "boolean" },
+        "le_ident":          { "type": "keyword" },
+        "he_ident":          { "type": "keyword" },
+        "le_heading_deg":    { "type": "float" }
+      }
+    }
+  }
+}
