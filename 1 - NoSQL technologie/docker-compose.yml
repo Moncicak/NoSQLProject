@@ -224,6 +224,8 @@ services:
     environment:
       RS_NAME: shard1rs
       RS_MEMBERS: "mongo-sh1a:27017,mongo-sh1b:27017,mongo-sh1c:27017"
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
     entrypoint: ["bash", "/scripts/init-replset.sh"]
 
   init-sh2-rs:
@@ -237,6 +239,8 @@ services:
     environment:
       RS_NAME: shard2rs
       RS_MEMBERS: "mongo-sh2a:27017,mongo-sh2b:27017,mongo-sh2c:27017"
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
     entrypoint: ["bash", "/scripts/init-replset.sh"]
 
   init-sh3-rs:
@@ -250,6 +254,8 @@ services:
     environment:
       RS_NAME: shard3rs
       RS_MEMBERS: "mongo-sh3a:27017,mongo-sh3b:27017,mongo-sh3c:27017"
+      MONGO_ROOT_USER: ${MONGO_ROOT_USER}
+      MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
     entrypoint: ["bash", "/scripts/init-replset.sh"]
 
   # ---------------------------------------------------------------------------

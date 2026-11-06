@@ -6,6 +6,7 @@
 //   - kolekce s $jsonSchema validací (strict/error)
 //   - shardCollection s hashed shard key (prázdná kolekce => 1 chunk na shard,
 //     tj. data jsou rozložena na všechny 3 shardy už během importu)
+//   - sekundární indexy pro dotazy a analyzeShardKey
 //   - aplikačního uživatele s právem zápisu jen do aplikační DB
 // Parametry (DB, uživatel, heslo) čte z proměnných prostředí.
 // ---------------------------------------------------------------------------
@@ -121,7 +122,30 @@ for (const coll of Object.keys(validators)) {
   }
 }
 
-// 5) aplikační uživatel (readWrite jen na APP_DB)
+// 5) sekundární indexy (createIndex je idempotentní – existující index se stejnou
+//    specifikací se jen potvrdí). Shard key indexy (hashed) vznikly při shardCollection.
+//    Pozn.: unikátní index na pole mimo shard key (např. customer_email) v shardované
+//    kolekci MongoDB nepovoluje – unikátnost umí garantovat jen v rámci shardu.
+const secondaryIndexes = {
+  orders: [
+    // historie objednávek zákazníka (RFM, kohorty, $lookup z customers) + kandidát
+    // {customer_id:1} pro analyzeShardKey (ten vyžaduje index s klíčem jako prefixem
+    // a vzestupnými poli; "nejnovější první" index obslouží průchodem pozpátku)
+    { customer_id: 1, order_purchase_timestamp: 1 },
+    // časové výřezy (měsíční reporty) + kandidát monotónního klíče pro analyzeShardKey
+    { order_purchase_timestamp: 1 },
+    // reporty podle státu a stavu + kandidát nízkokardinálního klíče {customer_state:1}
+    { customer_state: 1, order_status: 1 }
+  ]
+};
+for (const [coll, specs] of Object.entries(secondaryIndexes)) {
+  for (const spec of specs) {
+    const name = appdb.getCollection(coll).createIndex(spec);
+    print("[setup] " + coll + ": index " + name + " OK.");
+  }
+}
+
+// 6) aplikační uživatel (readWrite jen na APP_DB)
 if (appdb.getUser(APP_USER)) {
   print("[setup] aplikační uživatel '" + APP_USER + "' už existuje.");
 } else {

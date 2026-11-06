@@ -9,6 +9,8 @@
 #   RS_NAME      – jméno replica setu (cfgrs / shard1rs / ...)
 #   RS_MEMBERS   – čárkou oddělený seznam host:port členů
 #   RS_CONFIGSVR – "true" pro config server RS (jinak nenastaveno)
+#   MONGO_ROOT_USER / MONGO_ROOT_PASSWORD – jen u datových shardů: shard-lokální
+#                  admin (viz krok 4)
 #
 # Idempotentní: pokud je RS už inicializován (nebo cluster už zabezpečen),
 # skript to detekuje a nic nedělá.
@@ -51,5 +53,31 @@ try {
   }
 }
 EOF
+
+# 4) shard-lokální administrátor (jen datové shardy).
+#    Uživatelé vytvoření přes mongos se ukládají na config servery – shard sám žádného
+#    uživatele nemá, takže by na něm zůstala otevřená localhost exception. Vytvořením
+#    lokálního uživatele se uzavře; zároveň slouží k údržbě/diagnostice přímo na shardu
+#    (rs.status(), simulace výpadku). Config RS ho nepotřebuje – root tam vzniká přes mongos.
+if [ "$CONFIGSVR" != "true" ] && [ -n "${MONGO_ROOT_USER:-}" ]; then
+  mongosh --quiet --host localhost:27017 <<'JS'
+const rsName = process.env.RS_NAME;
+try {
+  db.getSiblingDB("admin").createUser({
+    user: process.env.MONGO_ROOT_USER,
+    pwd:  process.env.MONGO_ROOT_PASSWORD,
+    roles: [ { role: "root", db: "admin" } ]
+  });
+  print("[init-" + rsName + "] shard-lokální admin vytvořen.");
+} catch (e) {
+  if (e.code === 13 || e.codeName === "Unauthorized") {
+    // localhost exception už uzavřena => uživatel existuje
+    print("[init-" + rsName + "] shard-lokální admin už existuje – přeskočeno.");
+  } else {
+    throw e;
+  }
+}
+JS
+fi
 
 log "hotovo."
