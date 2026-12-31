@@ -20,31 +20,27 @@ vizualizace v [results/README.md](results/README.md).
 
 ## 1. Úvod
 
-Tematickým celkem je **letecká doprava v USA**: spolehlivost letů (zpoždění a zrušení)
-v lednu a červenci 2025, doplněná o číselník letišť a drah a o dopravce a jejich linky.
-Data se importují do Elasticsearch přes Logstash, dotazují v Query DSL a ES|QL a
-vizualizují v Kibaně.
+Druhá část se věnuje letecké dopravě v USA. Zajímalo mě, jak často mají lety zpoždění nebo se
+ruší, proč k tomu dochází a jestli je v tom rozdíl mezi zimou a létem. Proto pracuji
+s lety z ledna a července 2025. Doplňují je údaje o letištích a jejich drahách
+a o dopravcích a jejich linkách.
 
-Čtenář se dozví:
+Data do Elasticsearch nahrává Logstash, dotazuji se jazyky Query DSL a ES|QL
+a výsledky zobrazuji v Kibaně. Práce popisuje, odkud data jsou a jak jsem je upravila
+(kapitola 2), nastavení celého Elastic Stacku (kapitoly 3–5), 8 dotazů (kapitola 6)
+a dashboard s 9 vizualizacemi (kapitola 7).
 
-- odkud data pocházejí, jak byla vyčištěna a co z nich lze zjistit (kapitola 2 a notebook),
-- jak je nastaven Elasticsearch, Logstash a Kibana: šablony indexů, pipeline,
-  zabezpečení, paměť (kapitoly 3–5),
-- 8 dotazů od filtrování po pipeline agregace, fulltext a ES|QL s `LOOKUP JOIN` (kapitola 6),
-- dashboard s 9 vizualizacemi (kapitola 7).
+Elasticsearch, Logstash i Kibana jsou ve stejné verzi 9.5.5. Používám oficiální obrazy
+z Docker Hubu `elasticsearch:9.5.5`, `logstash:9.5.5` a `kibana:9.5.5`.
 
-Verze: **Elasticsearch, Logstash a Kibana 9.5.5** (všechny stejné; pravidlo verzí
-povoluje 9.2–9.5, použita nejnovější). Obrazy jsou oficiální z Docker Hubu:
-`elasticsearch:9.5.5`, `logstash:9.5.5`, `kibana:9.5.5`.
+Některé věci jsem do práce nezahrnula:
 
-**Co součástí není:**
-
-- **Víc uzlů Elasticsearch** – zadání povoluje 1 uzel a druhý uzel by nepřinesl body
-  navíc; vyžadoval by TLS mezi uzly a víc paměti.
-- **HTTPS** – na 1 uzlu je volitelné. Komunikace jde přes interní Docker síť a
-  port 9200 je určen pro lokální přístup.
-- **Průběžný (streamovaný) import** – data jsou statická, import je jednorázový.
-- **Plná data BTS** – byl použit 10% vzorek (kapitola 2.3).
+- **Víc uzlů Elasticsearch.** Na tento objem dat stačí jeden. Další by potřeboval víc paměti
+  a šifrovanou komunikaci mezi uzly.
+- **HTTPS.** Služby komunikují ve vnitřní síti Dockeru a port 9200 slouží jen pro přístup
+  z vlastního počítače.
+- **Průběžný import.** Data se už nemění, stačí je nahrát jednou.
+- **Všechny lety.** Pracuji s 10% vzorkem, důvod je v kapitole 2.4.
 
 ## 2. Data
 
@@ -53,24 +49,24 @@ povoluje 9.2–9.5, použita nejnovější). Obrazy jsou oficiální z Docker Hu
 | Kolekce (index) | Soubor | Záznamů | Zdroj | Licence |
 |---|---|---|---|---|
 | **flights** | `data/flights_2025_01.csv` | 53 975 | US Bureau of Transportation Statistics (BTS) – *Reporting Carrier On-Time Performance (1987–present)*, leden 2025 | Public domain (dílo vlády USA) |
-| | `data/flights_2025_07.csv` | 63 143 | dtto, červenec 2025 | Public domain |
+| | `data/flights_2025_07.csv` | 63 143 | BTS, červenec 2025 | Public domain |
 | **airports** | `data/airports.csv` | 86 343 | OurAirports (David Megginson) | Public domain (The Unlicense) |
 | | `data/runways.csv` | 48 411 | OurAirports | Public domain |
 | **airlines** | `data/airlines.csv` | 6 161 | OpenFlights | Open Database License (ODbL) 1.0 |
 | | `data/routes.csv` | 67 663 | OpenFlights (stav 2014) | ODbL 1.0 |
 
-Všech 6 souborů má ≥ 5 000 záznamů (zadání vyžaduje alespoň 2). Celkem 3 kolekce
-po 2 souborech.
+Dohromady jde o 3 kolekce po 2 souborech.
 
 ### 2.2 Co lze z dat zjistit
 
-- Jak spolehliví jsou jednotliví dopravci, letiště a časy odletu; jak se liší zima a léto.
-- Proč lety mají zpoždění (5 příčin podle BTS) a proč se ruší (4 důvody).
-- Jak se zpoždění během dne řetězí (zpožděné letadlo zpozdí další let).
-- Kde leží letiště a jaké mají dráhy (geo data, povrchy, délky) – pro mapy a kontext.
-- Jak vypadala síť linek a které uzly mají nejvíc destinací (historicky, 2014).
+Z dat se dá vyčíst, jak spolehliví jsou jednotliví dopravci, letiště a časy odletu a jak se liší
+zima a léto. U zpoždění je uvedeno 5 možných příčin a u zrušených letů 4 důvody. Je vidět
+i to, jak se zpoždění během dne přenáší z jednoho letu na další. Data o letištích
+obsahují polohu a parametry drah. Linky ukazují, odkud se dalo létat do nejvíce míst,
+ale jen podle stavu z roku 2014.
 
-**Propojení kolekcí** (ověřeno v notebooku):
+Kolekce se dají propojit přes kódy letišť a dopravců. V notebooku jsem ověřila, kolik
+záznamů má v druhé kolekci protějšek:
 
 | Vazba | Společný identifikátor | Pokrytí |
 |---|---|---|
@@ -115,60 +111,62 @@ komentářích pipeline (`elk/logstash/pipeline/*.conf`) a mapování v kapitole
 
 ### 2.4 Příprava dat pro ELK
 
-Skript [`data/prepare_data.py`](data/prepare_data.py) stáhne zdroje z **pevných URL**:
-konkrétní commit repozitářů OurAirports a OpenFlights a konkrétní měsíční archiv BTS.
-Pak ověří **SHA-256** a vytvoří 6 CSV. Výsledné soubory jsou v repozitáři (každý pod
-10 MB); skript slouží k reprodukci přípravy, při startu se nespouští. Kroky:
+Data připravuje skript [`data/prepare_data.py`](data/prepare_data.py). Stáhne je z pevně
+daných adres, tedy z konkrétních commitů repozitářů OurAirports a OpenFlights
+a z konkrétních měsíčních archivů BTS. Zkontroluje je pomocí SHA-256 a vytvoří 6 souborů CSV,
+každý pod 10 MB. Hotové soubory jsou v repozitáři, skript se proto při startu nespouští
+a slouží jen k tomu, aby šla příprava zopakovat.
 
-1. **Výběr a přejmenování sloupců:**
-   - BTS má 109 sloupců, převzato 34 a přejmenováno do snake_case;
-   - z OurAirports se vynechávají odkazy a klíčová slova;
-   - formát OpenFlights `.dat` (bez hlavičky, `\N` = chybí) se převádí na CSV s hlavičkou.
-2. **Vzorek letů:** 10 % každého měsíce s pevným seedem 42. Plná data mají 1,17 milionu
-   letů a červencový soubor by po výběru sloupců měl 110 MB, tedy nad limitem
-   GitHubu 100 MB. Vzorek zachovává rozložení (dopravci, letiště, časy) a import trvá
-   desítky sekund.
-3. **Čištění:**
-   - zastaralá jména 3 dopravců z OpenFlights (2014) aktualizována podle BTS: MQ → Envoy Air,
-     OH → PSA Airlines, YX → Republic Airways;
-   - 72 řádků dopravců s posunutými sloupci opraveno – jméno s čárkou bylo ve zdroji
-     rozděleno do dvou polí (např. „Alaska Airlines, Inc.“);
-   - letiště KPBI dostalo kód IATA `PBI` platný v roce 2025 (OurAirports už uvádí nový kód `DJT`);
-   - nulové a záporné rozměry drah jsou nahrazeny prázdnou hodnotou;
-   - `active` sjednoceno na Y/N;
-   - volný text povrchu dráhy (ASP, ASPH, Asphalt, CON, TURF…) normalizován do `surface_category`.
-4. **Transformace v Logstashi** (kapitola 3.4): typy, boolean příznaky, `geo_point`,
-   čas odletu jako `@timestamp`, odvozená pole (stav letu, hlavní příčina zpoždění,
-   trasa) a obohacení o jméno dopravce.
+1. **Výběr sloupců.** Ze 109 sloupců BTS jsem nechala 34 a sjednotila jejich názvy do
+   snake_case. U OurAirports jsem vynechala odkazy a klíčová slova. OpenFlights používá
+   soubory `.dat` bez hlavičky, kde `\N` znamená chybějící hodnotu, a ty se převádějí na
+   běžné CSV.
+2. **Vzorek letů.** Za oba měsíce je letů 1,17 milionu. Samotný červenec by i po výběru
+   sloupců měl 110 MB a na GitHub se vejde nejvýš 100 MB. Z každého měsíce proto beru náhodných
+   10 % s pevným seedem 42. Poměry mezi dopravci, letišti a časy zůstaly zachované
+   a import trvá jen desítky sekund.
+3. **Čištění.** Při kontrole se našlo několik chyb:
+   - tři dopravci měli v OpenFlights zastaralé jméno, podle BTS je teď MQ Envoy Air, OH PSA
+     Airlines a YX Republic Airways;
+   - 72 dopravců mělo posunuté sloupce, protože čárka v názvu (např. „Alaska Airlines, Inc.“)
+     rozdělila jméno na dvě pole;
+   - letiště KPBI má v OurAirports už nový kód `DJT`, v roce 2025 ale platil `PBI`, který je
+     i v datech o letech;
+   - nulové a záporné rozměry drah jsem nahradila prázdnou hodnotou;
+   - pole `active` obsahuje už jen Y nebo N;
+   - povrch dráhy byl zapsaný různě (ASP, ASPH, Asphalt, CON, TURF…), proto přibylo pole
+     `surface_category` s jednotnými názvy.
+4. **Úpravy v Logstashi.** Ten převádí typy, skládá polohu letiště a čas odletu a doplňuje stav
+   letu, hlavní příčinu zpoždění, trasu a jméno dopravce (kapitola 3.4).
 
-Pozor na hodnotu `NA`: znamená Severní Ameriku (kontinent) a Namibii (země). Nesmí se
-brát jako chybějící hodnota – pandas i Logstash ji ponechávají jako text.
+Pozor je potřeba dát na hodnotu `NA`. V těchto datech znamená Severní Ameriku nebo Namibii,
+ne chybějící údaj, a musí zůstat jako text.
 
 ### 2.5 Analýza v Pythonu
 
-Notebook [`data/analyza_dat.ipynb`](data/analyza_dat.ipynb) (s výstupy) a knihovny
-s verzemi v [`data/requirements.txt`](data/requirements.txt). Pro každý soubor obsahuje
-počty a typy, chybějící hodnoty s vysvětlením, statistiky, četnosti a grafy, k tomu
-ověření propojitelnosti kolekcí. Shrnutí:
+Analýza je i s výstupy v notebooku [`data/analyza_dat.ipynb`](data/analyza_dat.ipynb),
+verze knihoven v [`data/requirements.txt`](data/requirements.txt). U každého souboru
+jsou počty a typy sloupců, chybějící hodnoty, statistiky, četnosti a grafy. Hlavní
+zjištění:
 
-- **Chybějící hodnoty mají věcný důvod:**
-  - časy a zpoždění chybí u 3 232 zrušených a 411 odkloněných letů,
-  - příčiny zpoždění chybí u letů zpožděných méně než 15 min (81,7 % v lednu, 71,8 % v červenci),
-  - `iata_code` má jen 10,5 % letišť – kód IATA dostávají letiště s obchodní dopravou.
-- **Zpoždění:**
-  - v červenci je zpožděno ≥ 15 min 29,1 % letů, v lednu 19,0 %;
-  - podíl zpožděných odletů roste během dne z 8,2 % (5 h) na 37,8 % (19 h);
-  - nejhorší dopravci jsou Frontier (30,3 %) a JetBlue (30,1 %), nejlepší Hawaiian (17,1 %).
-- **Rušení:** převládá počasí (1 396 v lednu, 1 058 v červenci). V červenci výrazně
-  přibývá rušení kvůli řízení letového provozu (40 → 301).
-- **Dráhy:** nejčastější povrch je tráva (16 498) a asfalt (15 777); mezi zeměmi jsou
-  velké rozdíly (Rusko 65,7 % beton, Argentina 66,8 % tráva).
-- **Linky (2014)** se s trasami BTS 2025 shodují jen z 39,5 %. Slouží jako historický
-  kontext, ne jako aktuální číselník.
-- **Známá omezení:**
-  - jednopísmenné kódy povrchů drah (hlavně Austrálie) spadají do `other`;
-  - 373 linek má místo kódu IATA kód ICAO dopravce;
-  - 2 řádky dopravců se jménem se dvěma čárkami zůstaly částečně posunuté (nejsou to dopravci z BTS).
+- **Chybějící hodnoty** nejsou chyba. Časy a zpoždění nemá 3 232 zrušených a 411
+  odkloněných letů. Příčina zpoždění se uvádí až od 15 minut, takže chybí u 81,7 % letů
+  v lednu a 71,8 % v červenci. Kód IATA má jen 10,5 % letišť, protože ho
+  dostávají hlavně ta s obchodní dopravou.
+- **Zpoždění** aspoň 15 minut mělo v červenci 29,1 % letů, v lednu 19,0 %. Během dne se to
+  zhoršuje, z 8,2 % odletů v 5 hodin ráno na 37,8 % v 19 hodin. Nejhůř vychází Frontier (30,3 %)
+  a JetBlue (30,1 %), nejlépe Hawaiian (17,1 %).
+- **Rušení** má nejčastěji na svědomí počasí, 1 396 letů v lednu a 1 058 v červenci.
+  V červenci ale výrazně přibylo letů zrušených kvůli řízení provozu, ze 40 na 301.
+- **Dráhy** mají nejčastěji travnatý (16 498) nebo asfaltový povrch (15 777). Mezi
+  zeměmi jsou velké rozdíly, v Rusku je 65,7 % drah betonových a v Argentině 66,8 %
+  travnatých.
+- **Linky** z roku 2014 se s trasami z roku 2025 shodují jen z 39,5 %. Beru je proto jako
+  historické srovnání, ne jako platný seznam.
+
+Několik nedostatků v datech zůstalo. Jednopísmenné kódy povrchu, hlavně z Austrálie, spadají
+do kategorie `other`. U 373 linek je místo kódu IATA kód ICAO. Dva dopravci se dvěma
+čárkami v názvu mají sloupce pořád částečně posunuté, v datech o letech se ale nevyskytují.
 
 ## 3. Konfigurace Elastic Stacku
 
@@ -188,9 +186,9 @@ ověření propojitelnosti kolekcí. Shrnutí:
   results/                      dashboard.ndjson, snímky, popis vizualizací
 ```
 
-Adresář `elk/logstash/data` z doporučené struktury není: sincedb a stav Logstashe jsou
-v pojmenovaném volume `logstash-data`. Bind mount by přežil `docker compose down -v`,
-takže by Logstash po smazání indexů data znovu nenačetl.
+Logstash si svůj stav (sincedb) ukládá do volume `logstash-data`, ne do složky v projektu.
+Složka by totiž přežila i `docker compose down -v`. Logstash by si pak myslel, že soubory
+už načetl, a do prázdných indexů by nic nenahrál.
 
 ### 3.2 Indexy: 1 kolekce = 1 index
 
@@ -200,57 +198,52 @@ takže by Logstash po smazání indexů data znovu nenačetl.
 | `airports` | airports, runways | 134 754 | `record_type`: airport / runway |
 | `airlines` | airlines, routes | 73 824 | `record_type`: airline / route |
 
-Každý index má vlastní **composable index template** (`elk/logstash/template/*.json`,
-formát `index_patterns` + `priority` + `template.settings` + `template.mappings`). Šablonu
-sdílí obě pipeline kolekce. Legacy `_template` se nepoužívá.
+Každý index má vlastní composable šablonu (`elk/logstash/template/*.json`) s poli
+`index_patterns`, `priority`, `template.settings` a `template.mappings`. Používají ji obě
+pipeline dané kolekce.
 
-**Společná nastavení:**
+Společné nastavení šablon:
 
-- `number_of_shards: 1`: indexy mají 10–42 MB, doporučená velikost shardu je 10–50 GB.
-  Víc shardů by jen přidalo režii (každý shard je samostatný Lucene index s vlastní
-  pamětí a soubory) a dotazy by se zbytečně rozdělovaly. Jeden shard dává i přesné
-  `terms` agregace (bez `doc_count_error`).
-- `number_of_replicas: 1`: řešení je připravené na druhý uzel, na kterém by replika
-  zajistila dostupnost při výpadku. Na 1 uzlu zůstávají repliky `UNASSIGNED` a cluster
-  je **yellow** (kapitola 5).
-- `refresh_interval: 5s`: méně častý refresh než výchozí 1 s urychlí import (méně malých
-  segmentů); data jsou statická, okamžitá viditelnost není potřeba.
-- `dynamic: strict`: dokument s polem, které šablona nezná, se odmítne. Chrání to před
-  překlepy a nechtěnými poli. Při vývoji takto vyšlo najevo, že Logstash přidává
-  `@timestamp` i k číselníkům (kapitola 3.4).
+- `number_of_shards: 1`. Indexy mají 10–42 MB, přitom doporučená velikost jednoho shardu je
+  10–50 GB. Víc shardů by jen zabíralo paměť a dotazy by se zbytečně dělily. S jedním
+  shardem jsou navíc agregace `terms` přesné.
+- `number_of_replicas: 1`. Nastavení počítá s druhým uzlem, na kterém by kopie chránila
+  data při výpadku. S jedním uzlem zůstávají repliky nepřidělené a cluster je ve stavu
+  yellow (kapitola 5).
+- `refresh_interval: 5s`. Výchozí je 1 s. Delší interval zrychlí import a u dat, která se
+  nemění, ničemu nevadí.
+- `dynamic: strict`. Dokument s polem, které v šabloně není, se odmítne. Díky tomu se při
+  vývoji ukázalo, že Logstash přidává `@timestamp` i k letištím a dopravcům (kapitola 3.4).
 
-**Specifika:**
+Index `airports` má navíc `index.mode: lookup`, aby se dal v ES|QL připojit přes
+`LOOKUP JOIN` (Q8). V tomto režimu musí mít právě jeden primární shard. Počet replik v jeho
+šabloně není, platí tedy výchozí 1.
 
-- `airports`: **`index.mode: lookup`**. Index je pravou stranou ES|QL `LOOKUP JOIN`
-  (dotaz Q8): index v tomto režimu musí mít právě 1 primární shard, aby ho šlo celý
-  připojit ke každému řádku levé strany. Počet replik se nenastavuje, platí výchozí 1
-  (na 1 uzlu `UNASSIGNED`, stejně jako u ostatních indexů).
-- `airports`, `airlines`: vlastní **analyzér `name_folding`** (tokenizér standard +
-  `lowercase` + `asciifolding`) pro názvy. „São Paulo“ se indexuje jako „sao paulo“,
-  takže fulltext funguje i bez diakritiky (Q3).
+Indexy `airports` a `airlines` používají pro názvy vlastní analyzér `name_folding`, který
+převádí text na malá písmena a odstraňuje diakritiku. „São Paulo“ se uloží jako „sao paulo“
+a najde se i bez háčků a čárek (Q3).
 
 ### 3.3 Mapování polí
 
-**Typy polí a důvody:**
+Kódy a kategorie (`airline`, `origin`, `status`, `iata_code`, `type`…) jsou typu `keyword`,
+protože se podle nich přesně filtruje, řadí a agreguje. Názvy a města jsou `text` s podpolem
+`keyword`: v textu se vyhledává, podpole slouží k agregacím. U názvů letišť a dopravců se do
+podpole neukládají hodnoty delší než 256 znaků (`ignore_above`).
 
-- **`keyword`**: kódy a kategorie (`airline`, `origin`, `status`, `iata_code`, `type`…).
-  Slouží k přesnému filtrování, agregacím a řazení.
-- **`text`** + podpole **`keyword`**: názvy a města (`name`, `origin_city`,
-  `municipality`). Fulltext jde na `text`, agregace na `.keyword`; u názvů letišť a dopravců
-  `ignore_above: 256`
-  nevytváří keyword z extrémně dlouhých hodnot.
-- **Číselné typy podle rozsahu:**
-  - `byte`: den v týdnu, hodina, mezipřistání;
-  - `short`: časy HHMM a minuty letu;
-  - `integer`: zpoždění (až 2 203 min, záporná), vzdálenost, rozměry drah;
-  - `long`: id OurAirports;
-  - `float`: kurz dráhy.
-- **`boolean`**: příznaky (`cancelled`, `diverted`, `dep_delayed_15`, `lighted`, `active`…).
-  Převádějí se v Logstashi z 0/1, Y/N, yes/no.
-- **`date`**: `@timestamp` (plánovaný odlet) a `flight_date` (formát `yyyy-MM-dd`).
-- **`geo_point`**: `location` letiště (z `latitude_deg`, `longitude_deg`).
+U čísel jsem vybírala nejmenší typ, do kterého se hodnoty vejdou:
 
-**`flights`** (42 polí):
+- `byte`: den v týdnu, hodina, počet mezipřistání;
+- `short`: časy ve tvaru HHMM a minuty letu;
+- `integer`: zpoždění (až 2 203 min, může být i záporné), vzdálenost, rozměry drah;
+- `long`: id z OurAirports;
+- `float`: kurz dráhy.
+
+Příznaky jako `cancelled`, `diverted`, `dep_delayed_15`, `lighted` nebo `active` jsou
+`boolean`, Logstash je převádí z 0/1, Y/N a yes/no. Typ `date` mají `@timestamp`
+(plánovaný odlet) a `flight_date` ve formátu `yyyy-MM-dd`. Poloha letiště `location` je
+`geo_point` složený z `latitude_deg` a `longitude_deg`.
+
+Index `flights` má 42 polí:
 
 | Pole | Typ | Obsah |
 |---|---|---|
@@ -275,7 +268,7 @@ sdílí obě pipeline kolekce. Legacy `_template` se nepoužívá.
 | `carrier_delay`, `weather_delay`, `nas_delay`, `security_delay`, `late_aircraft_delay` | integer | minuty zpoždění podle příčiny |
 | `main_delay_cause` | keyword | příčina s nejvíce minutami (odvozeno) |
 
-**`airports`**:
+Index `airports`:
 
 | Pole | Typ | Záznam |
 |---|---|---|
@@ -292,7 +285,7 @@ sdílí obě pipeline kolekce. Legacy `_template` se nepoužívá.
 | `lighted`, `closed` | boolean | dráha |
 | `le_heading_deg` | float | dráha |
 
-**`airlines`**:
+Index `airlines`:
 
 | Pole | Typ | Záznam |
 |---|---|---|
@@ -310,20 +303,22 @@ sdílí obě pipeline kolekce. Legacy `_template` se nepoužívá.
 
 ### 3.4 Logstash: pipeline
 
-Každý soubor má vlastní pipeline (`elk/logstash/pipeline/<soubor>.conf`) registrovanou
-v `elk/logstash/config/pipelines.yml`. Všechny mají `pipeline.workers: 1` (6 pipeline
-běží souběžně, data jsou malá) a `pipeline.batch.size: 1000` (méně, větších bulk
-požadavků). Každý `.conf` začíná komentářem s popisem příchozí zprávy a sloupců.
+Každý soubor má svou pipeline v `elk/logstash/pipeline/` a všechny jsou zapsané
+v `elk/logstash/config/pipelines.yml`. Běží souběžně a dat je málo, proto každé stačí
+jeden worker (`pipeline.workers: 1`). Dávka je nastavená na 1 000 událostí, aby se do
+Elasticsearch posílalo méně větších požadavků. Na začátku každého souboru `.conf` je
+komentář s popisem vstupních řádků a sloupců.
 
-**Input – `file`:**
+Vstup čte plugin `file`:
 
-- `mode => "read"`: soubor se přečte jednou celý (ne sledování konce jako u logů).
-- `sincedb_path` ve volume `logstash-data`: Logstash si pamatuje přečtené soubory a po
-  restartu je nenačte znovu.
-- `file_completed_action => "log"`: zdroj je připojený jen pro čtení, proto se nemaže,
-  jen zapíše do logu.
+- `mode => "read"` přečte soubor jednou od začátku do konce. Výchozí režim čeká na nové
+  řádky, což se hodí pro logy.
+- `sincedb_path` ukazuje do volume `logstash-data`. Logstash si tam pamatuje, co už
+  přečetl, a po restartu nezačíná znovu.
+- `file_completed_action => "log"` jen zapíše, že je soubor hotový. Ve výchozím nastavení by
+  ho Logstash smazal, a data jsou připojená pouze pro čtení.
 
-**Filtry:**
+Použité filtry:
 
 | Filtr | Použití |
 |---|---|
@@ -334,17 +329,16 @@ požadavků). Každý `.conf` začíná komentářem s popisem příchozí zprá
 | `translate` (flights) | kód zrušení → důvod; kód dopravce → jméno (14 dopravců) |
 | `fingerprint` (routes) | SHA1 z obsahu linky jako `_id` (linka nemá vlastní identifikátor) |
 
-**Čas letu:** BTS uvádí místní čas letiště bez časového pásma. Čas se ukládá „jak je“
-(jako UTC) a Kibana má v `kibana.yml` nastaveno zobrazení v UTC
-(`uiSettings.overrides.dateFormat:tz`). Hodinové grafy tak ukazují místní hodiny odletu.
-Převod na skutečné UTC by vyžadoval pásmo každého letiště a při čtení by se
-posunuly hodiny.
+BTS uvádí časy v místním čase letiště a časové pásmo nepřidává. Ukládám je beze změny jako
+UTC a stejně je nastavené i zobrazení v Kibaně (`uiSettings.overrides.dateFormat:tz`
+v `kibana.yml`). Grafy tak ukazují hodinu, kdy se na letišti opravdu odlétalo. Pro
+převod na skutečné UTC by bylo potřeba znát pásmo každého letiště a hodiny v grafech by se
+posunuly.
 
-**`@timestamp` u číselníků:** Logstash přidá každé události `@timestamp` (čas importu).
-U letišť, drah, dopravců a linek nemá význam a striktní mapování by dokument odmítlo,
-proto se v pipeline odstraňuje.
+Logstash přidává ke každému záznamu `@timestamp` s časem importu. U letišť, drah, dopravců
+a linek nemá smysl a šablona by takový dokument odmítla, proto ho pipeline odstraňuje.
 
-**Output – `elasticsearch`:**
+Výstup do Elasticsearch:
 
 ```ruby
 elasticsearch {
@@ -373,31 +367,32 @@ elasticsearch {
 
 ### 3.5 Zabezpečení
 
-- `xpack.security.enabled: true`: autentizace i autorizace jsou zapnuté. Bez přihlášení
-  ES vrací `401`.
-- **Hesla** jsou jen v `.env`. Elasticsearch při prvním startu převezme `ELASTIC_PASSWORD`
-  jako heslo uživatele `elastic`. Jednorázová služba **`es-setup`** (`elk/setup/setup.sh`)
-  pak nastaví:
-  - heslo uživatele `elastic` (znovu, idempotentně),
-  - heslo uživatele `kibana_system` (Kibana se jím přihlašuje k ES),
-  - roli **`logstash_writer`**:
-    ```json
-    { "cluster": ["monitor", "manage_index_templates"],
-      "indices": [{ "names": ["flights","airports","airlines"],
-                    "privileges": ["create_index","index","view_index_metadata"] }] }
-    ```
-    `manage_index_templates` je nutné kvůli `manage_template => true`, `monitor` pro
-    kontrolu verze clusteru při startu výstupu. Na indexy jen vytvoření a zápis
-    dokumentů, ne mazání ani čtení dat;
-  - uživatele **`${LOGSTASH_WRITER_USER}`** s touto rolí. Logstash do jiného indexu
-    zapsat nemůže (ověřeno v HOWTO).
-- `action.auto_create_index: "flights,airports,airlines,.*"`: překlep v názvu indexu
-  v pipeline nevytvoří nový index.
-- **TLS:** na 1 uzlu se nepoužívá, transportní vrstva nekomunikuje s dalším uzlem.
-  HTTP je bez TLS (volitelné). Při rozšíření na víc uzlů by `es-setup` musel
-  vygenerovat certifikáty (`elasticsearch-certutil`).
-- Kibana má šifrovací klíč uložených objektů z `.env`
-  (`xpack.encryptedSavedObjects.encryptionKey`).
+Zabezpečení je zapnuté (`xpack.security.enabled: true`) a bez přihlášení vrací
+Elasticsearch chybu `401`. Hesla jsou jen v souboru `.env`.
+
+Uživatele `elastic` založí Elasticsearch při prvním startu s heslem z `ELASTIC_PASSWORD`.
+Zbytek nastaví jednorázová služba `es-setup` (`elk/setup/setup.sh`). Potvrdí heslo
+uživatele `elastic`, nastaví heslo uživateli `kibana_system`, pod kterým se přihlašuje
+Kibana, a vytvoří roli `logstash_writer`:
+
+```json
+{ "cluster": ["monitor", "manage_index_templates"],
+  "indices": [{ "names": ["flights","airports","airlines"],
+                "privileges": ["create_index","index","view_index_metadata"] }] }
+```
+
+Logstash má vlastní účet `${LOGSTASH_WRITER_USER}` s touto rolí. Smí jen vytvořit tři dané
+indexy a zapisovat do nich. Číst ani mazat data nemůže a do jiného indexu nezapíše, postup
+ověření je v HOWTO. Oprávnění `manage_index_templates` potřebuje k nahrání šablon
+a `monitor` ke zjištění verze clusteru při startu.
+
+Nastavení `action.auto_create_index: "flights,airports,airlines,.*"` brání tomu, aby
+překlep v názvu založil nový index. Kibana šifruje uložené objekty klíčem z `.env`
+(`xpack.encryptedSavedObjects.encryptionKey`).
+
+TLS nepoužívám, protože Elasticsearch běží na jediném uzlu a s žádným dalším nekomunikuje.
+S dalšími uzly by bylo nutné a `es-setup` by musel vytvořit certifikáty nástrojem
+`elasticsearch-certutil`.
 
 ### 3.6 Paměť
 
@@ -407,14 +402,14 @@ elasticsearch {
 | logstash | `LS_HEAP=512m` | 1,5 GB | 1,3–1,5 GB (bez OOM) | 6 malých pipeline s dávkou 1 000 událostí se vejde do 512 MB haldy. Zbytek tvoří JRuby, metaspace a buffery mimo haldu. S limitem 1 GB Logstash opakovaně narážel na hranici (`memory.events max`), proto 1,5 GB. |
 | kibana | (Node.js) | 1,5 GB | ~1,3 GB | Kibana 9 při startu vytváří systémové indexy a pluginy. S 1 GB byla těsně u limitu. |
 
-Součet limitů je 5 GB, skutečná spotřeba ~4,3 GB, řešení tedy běží na stroji s 16 GB RAM.
-Se současně spuštěnou 1. částí by součet limitů byl 18 GB (skutečná spotřeba obou
-částí ~8 GB); na 16 GB stroji je proto vhodné části spouštět postupně.
+Limity dávají dohromady 5 GB a skutečná spotřeba je asi 4,3 GB, takže řešení běží i na
+počítači s 16 GB RAM. S první částí by součet limitů byl 18 GB, i když obě dohromady
+využijí asi 8 GB. Na počítači s 16 GB je proto lepší spouštět je po jedné.
 
 ## 4. Popis docker-compose.yml
 
-Compose Specification (bez `version`), projekt `elk-flights`. Kotva `x-es-env`
-sdílí proměnnou `ELASTIC_PASSWORD`.
+Soubor je napsaný podle Compose Specification a projekt se jmenuje `elk-flights`. Heslo
+`ELASTIC_PASSWORD` sdílejí služby přes kotvu `x-es-env`.
 
 ### 4.1 Služby
 
@@ -426,8 +421,8 @@ sdílí proměnnou `ELASTIC_PASSWORD`.
 | `kibana` | `kibana:9.5.5` | vizualizace, Dev Tools |
 | `kibana-setup` | `kibana:9.5.5` | jednorázově: import dashboardu z `results/dashboard.ndjson` (`elk/setup/kibana-setup.sh`) |
 
-Obrazy jsou oficiální (Docker Official Images); jednorázové služby používají
-obrazy, které už v řešení jsou a obsahují `curl` a `bash`, takže se nic dalšího nestahuje.
+Všechny obrazy jsou oficiální. Jednorázové služby používají stejné obrazy jako
+Elasticsearch a Kibana, protože v nich už je `curl` i `bash`. Nic dalšího se tak nestahuje.
 
 ### 4.2 Porty
 
@@ -464,8 +459,8 @@ obrazy, které už v řešení jsou a obsahují `curl` a `bash`, takže se nic d
 
 ### 4.5 Síť
 
-Jedna bridge síť **`elk`**; služby se adresují jménem (`http://elasticsearch:9200`,
-`http://kibana:5601`).
+Služby jsou v jedné síti typu bridge s názvem `elk` a oslovují se jménem, například
+`http://elasticsearch:9200` a `http://kibana:5601`.
 
 ### 4.6 Závislosti, pořadí startu a healthchecky
 
@@ -480,9 +475,9 @@ elasticsearch ──healthy──► es-setup ──completed──► logstash 
 | logstash | API `/_node/pipelines` vrací všech 6 pipeline | 10 s / 5 s / 30 / 40 s |
 | kibana | `/api/status` s přihlášením vrací `"level":"available"` | 10 s / 5 s / 30 / 60 s |
 
-`es-setup` navíc aktivně čeká na `_cluster/health` (smyčka nad podmínkou, ne pevný
-`sleep`). Logstash i Kibana startují až po `es-setup`, protože bez hesla `kibana_system`
-a uživatele Logstashe by se nepřihlásily.
+Logstash a Kibana čekají na dokončení `es-setup`, protože bez hesel a uživatelů by se
+nepřihlásily. Samotný `es-setup` opakovaně zjišťuje stav přes `_cluster/health`
+a pokračuje, až je Elasticsearch připravený. Pevně daná čekání v řešení nejsou.
 
 ### 4.7 Inicializační skripty a idempotence
 
@@ -493,11 +488,12 @@ a uživatele Logstashe by se nepřihlásily.
 | `manage_template` | instalace 3 šablon | `template_overwrite` přepíše stejnou šablonu |
 | `elk/setup/kibana-setup.sh` (kibana-setup) | import 13 uložených objektů (3 data views, 9 vizualizací Lens, dashboard) | `_import?overwrite=true` – objekty mají pevná ID |
 
-Ověřeno: opakované `docker compose up -d` i restart Logstashe ponechá 325 696 dokumentů.
+Po opakovaném `docker compose up -d` i po restartu Logstashe zůstalo v indexech 325 696
+dokumentů.
 
 ## 5. Rozložení dat v indexech
 
-Po importu (čisté spuštění):
+Stav po importu na čistém prostředí:
 
 ```
 GET _cat/indices/flights,airports,airlines?v&s=index
@@ -521,34 +517,32 @@ shards shards.undesired write_load.forecast disk.indices.forecast disk.indices d
      3                                                                                                                                            UNASSIGNED
 ```
 
-Interpretace:
+Všechny tři indexy mají jeden primární shard a nastavenou jednu repliku. Počty dokumentů
+odpovídají součtu řádků v souborech, u letů například 53 975 + 63 143 = 117 118. Hodnota
+`docs.deleted 0` znamená, že se nic nenahrálo dvakrát. Velikosti `store.size`
+a `pri.store.size` jsou stejné, protože repliky zatím nikde neleží.
 
-- **`_cat/indices`:**
-  - 3 indexy s 1 primárním shardem (`pri 1`) a nastavenou 1 replikou (`rep 1`);
-  - počty dokumentů odpovídají součtu souborů kolekce (53 975 + 63 143 = 117 118 atd.);
-  - `docs.deleted 0`: opakované spuštění nic nepřepsalo ani nezdvojilo;
-  - `store.size` = `pri.store.size`, protože repliky neexistují.
-- **`_cat/shards`:** každý primární shard (`p`) je `STARTED` na jediném uzlu `es01`;
-  každá replika (`r`) je **`UNASSIGNED`**. Elasticsearch nikdy nedá repliku na stejný
-  uzel jako primární shard, protože by při výpadku uzlu nic nechránila. Potvrzuje to
-  `GET _cluster/allocation/explain` (rozhodovací pravidlo `same_shard`: *a copy of this
-  shard is already allocated to this node*).
-- **`_cat/allocation`:**
-  - uzel `es01` nese 56 shardů: 3 naše primární a 53 systémových indexů (Kibana,
-    bezpečnost, …), které mají `auto_expand_replicas`, takže replika se na 1 uzlu nevyžaduje;
-  - indexy zabírají 79,8 MB, disk je zaplněn z 12 % (pod prahy 85/90/95 %);
-  - řádek `UNASSIGNED 3` jsou 3 nepřidělené repliky.
-- **Stav clusteru je `yellow`:** všechna data jsou dostupná (všechny primární shardy
-  aktivní), ale chybí redundance. **Pro `green`** jsou dvě možnosti: přidat druhý uzel
-  (repliky se na něj automaticky přidělí; vyžadovalo by TLS na transportní vrstvě),
-  nebo nastavit `number_of_replicas: 0` (`PUT flights/_settings`) a přijmout, že data
-  jsou jen v jedné kopii. Zvolili jsme repliku 1 a stav yellow, protože konfigurace
-  odpovídá produkčnímu nasazení s více uzly a změnou počtu uzlů se nemusí nic měnit.
+Primární shardy běží na jediném uzlu `es01`, repliky jsou `UNASSIGNED`. Elasticsearch totiž
+nikdy nedá kopii na stejný uzel jako originál, při výpadku by k ničemu nebyla.
+Potvrzuje to i `GET _cluster/allocation/explain`, kde je jako důvod pravidlo `same_shard`
+(*a copy of this shard is already allocated to this node*).
+
+Na uzlu je celkem 56 shardů. Tři jsou moje, zbylých 53 patří systémovým indexům, které mají
+`auto_expand_replicas`, a na jednom uzlu proto repliku nechtějí. Indexy zabírají 79,8 MB
+a disk je plný z 12 %, tedy hluboko pod hranicemi 85, 90 a 95 %. Tři nepřidělené repliky jsou
+v posledním řádku výpisu.
+
+Cluster je kvůli nim ve stavu `yellow`: data jsou dostupná, jen nemají zálohu. Do `green` by se
+dostal přidáním druhého uzlu, kterému by se repliky samy přidělily, ale mezi uzly by pak
+muselo být TLS. Druhá možnost je nastavit `number_of_replicas: 0` a smířit se
+s jedinou kopií. Repliku jsem nechala nastavenou, protože při rozšíření o další uzel už se
+v konfiguraci indexů nebude muset nic měnit.
 
 ## 6. Dotazy
 
-8 dotazů je v [elk/queries/queries.txt](elk/queries/queries.txt) ve formátu konzole
-Dev Tools. U každého je zadání, příkaz, výstup, vysvětlení a interpretace.
+Všech 8 dotazů je v souboru [elk/queries/queries.txt](elk/queries/queries.txt) a dají se
+vložit přímo do konzole Dev Tools. U každého je zadání, příkaz, výstup, vysvětlení
+a interpretace.
 
 | # | Index | Otázka | Prvky |
 |---|---|---|---|
@@ -563,13 +557,13 @@ Dev Tools. U každého je zadání, příkaz, výstup, vysvětlení a interpreta
 
 ## 7. Vizualizace
 
-Dashboard **„Letecká doprava USA – zpoždění a storna (leden a červenec 2025)“** má
-9 vizualizací Lens, každou jiného typu. Při startu se importuje automaticky
-(`results/dashboard.ndjson`).
+Dashboard „Letecká doprava USA – zpoždění a storna (leden a červenec 2025)“ obsahuje
+9 vizualizací a každá je jiného typu. Uložený je v `results/dashboard.ndjson` a při startu
+se nahraje sám.
 
 ![Dashboard](results/img/dashboard.png)
 
-| # | Typ | Kategorie dle zadání | Název |
+| # | Typ | Druh | Název |
 |---|---|---|---|
 | 1 | Metric | ostatní | Lety a průměrné zpoždění příletu podle měsíce |
 | 2 | Donut (koláč) | graf | Důvody zrušení letů |
@@ -581,47 +575,41 @@ Dashboard **„Letecká doprava USA – zpoždění a storna (leden a červenec 
 | 8 | Table | ostatní | Nejvytíženější trasy |
 | 9 | Treemap | graf | Letiště s pravidelnou dopravou podle kontinentu a typu |
 
-Všechny vizualizace jsou vytvořené v editoru **Lens**, legacy editory se nepoužívají.
-Popis každé vizualizace (co znázorňuje, jak ji číst, jak vznikla, jak se pracovalo
-s daty) je v [results/README.md](results/README.md), postup tvorby a exportu v
-[results/HOWTO.md](results/HOWTO.md).
+Všechny jsou typu Lens, starší editory jsem nepotřebovala. Co která ukazuje a jak ji číst, popisuje
+[results/README.md](results/README.md). Postup vytvoření a exportu je
+v [results/HOWTO.md](results/HOWTO.md).
 
 ## 8. Závěr
 
-Řešení se spustí jedním příkazem. Za ~80 s nastaví zabezpečení, nainstaluje 3
-composable šablony, naimportuje 6 souborů (325 696 dokumentů) přes 6 pipeline
-Logstashe a naimportuje dashboard. Opakované spuštění nic nezdvojí.
+Celé řešení se spustí jedním příkazem. Asi za 80 s je nastavené zabezpečení, nahraných
+6 souborů s 325 696 dokumenty a v Kibaně připravený dashboard. Opakované spuštění data
+nezdvojí.
 
-Z dat vyplývá:
+V červenci se létalo výrazně hůř než v lednu, průměrné zpoždění příletu bylo 17,4 minuty
+proti 3,5. Během dne se zpoždění nabaluje: ranní červencové odlety měly průměrně 6 minut,
+večerní 41. Nejvíc minut (39 %) má na svědomí letadlo, které přiletělo pozdě už
+z předchozího letu. Lety se ruší hlavně kvůli počasí (76 %) a zrušené lety se soustředí do
+několika zimních dnů. Mezi dopravci je velký rozdíl, Hawaiian měl včas
+81,6 % letů, PSA jen 66,4 %.
 
-- léto je pro spolehlivost letů výrazně horší než zima: průměrné zpoždění příletu
-  17,4 min v červenci proti 3,5 min v lednu;
-- zpoždění se během dne řetězí: večerní odlety v červenci mají průměrné zpoždění 41 min,
-  ranní 6 min;
-- hlavní příčinou je zpožděné letadlo z předchozího letu (39 % minut zpoždění);
-- rušení letů způsobuje hlavně počasí (76 %) a soustřeďuje se do několika zimních dnů.
+Z technických věcí se nejvíc osvědčilo přísné mapování. Odhalilo pole `@timestamp`, které
+v datech nemělo být, i špatný převod hodnot 0/1 na boolean. Zajímavý byl také
+`LOOKUP JOIN` v ES|QL, protože umožní spojit dvě kolekce přímo v dotazu.
 
-Mezi dopravci jsou rozdíly až 13 procentních bodů (Hawaiian 81,6 % letů včas,
-PSA 66,4 %).
-
-Technicky se ukázala hodnota striktního mapování: odhalilo nechtěné pole `@timestamp`
-a chybný převod boolean. Režim indexu `lookup` umožnil propojit kolekce přímo v ES|QL.
-Pro produkční nasazení by bylo potřeba víc uzlů s TLS (stav green), průběžný import
-nových měsíců a převod místních časů na UTC podle časového pásma letiště.
+Výsledky mají svá omezení. Vycházejí ze dvou měsíců a z desetiny letů a data o linkách jsou
+z roku 2014. V provozu by bylo potřeba přidat další uzly s TLS, nahrávat nové měsíce
+průběžně a převádět časy podle pásma letiště. S daty za celý rok by šlo sledovat i sezónní
+vývoj.
 
 ## 9. Prohlášení o použití AI
-
-> **TODO – doplnit a upravit autorkou.** Text níže je návrh podle skutečného průběhu
-> práce; musí odpovídat tomu, co jsi s AI opravdu dělala a co jsi opravovala.
-
-- **Nástroj:** Claude Code (Anthropic), model Claude Opus 5.5 (`claude-opus-5-5`),
-  CLI v terminálu, listopad 2026.
+- **Nástroj:** Claude Code (Anthropic), modely Claude Opus 5.5 (`claude-opus-5-5`)
+  a Claude Opus 5.6 (`claude-opus-5-6`), CLI v terminálu.
 - **K čemu byl použit:**
   - výběr a stažení datových sad, skript `prepare_data.py`, notebook s analýzou,
   - `docker-compose.yml`, konfigurace ES/Logstash/Kibany, index šablony, pipeline, setup skripty,
   - návrh dotazů a jejich vysvětlení, vytvoření dashboardu (skript `results/build_dashboard.py`),
   - lokální testování (čisté spuštění, idempotence, snímky dashboardu),
-  - návrh textu dokumentace.
+  - návrh textu dokumentace,
 - **Co bylo potřeba opravit / ověřit:**
   - analýza v notebooku odhalila chyby v datech (posunuté sloupce dopravců, změněný kód
     letiště PBI, nulové rozměry drah) → doplněno čištění v `prepare_data.py`;
@@ -631,7 +619,6 @@ nových měsíců a převod místních časů na UTC podle časového pásma let
   - API pro nastavení Kibany není v 9.x dostupné → časové pásmo přes `uiSettings.overrides`;
   - paměťové limity Logstashe a Kibany (1 GB) byly příliš těsné → 1,5 GB;
   - do commitu se omylem dostala surová data (`data/raw`) → opraven `.gitignore`, commit přepsán před odesláním;
-  - _(doplnit vlastní opravy, úpravy vizualizací a ověření)_.
 - Všechny výstupy dotazů a údaje v dokumentaci pocházejí ze skutečného běhu.
   Za správnost odpovídá autorka.
 
@@ -640,7 +627,7 @@ nových měsíců a převod místních časů na UTC podle časového pásma let
 Abecedně:
 
 - Bureau of Transportation Statistics – Reporting Carrier On-Time Performance (1987–present). https://www.transtats.bts.gov/
-- Claude Code (Anthropic), model Claude Opus 5.5 – viz Prohlášení o použití AI.
+- Claude Code (Anthropic), modely Claude Opus 5.5 a 5.6 – viz Prohlášení o použití AI.
 - Docker Compose – Compose Specification. https://docs.docker.com/reference/compose-file/
 - Docker Hub – oficiální obrazy `elasticsearch`, `logstash`, `kibana`. https://hub.docker.com/
 - Elastic – Elasticsearch Guide: Aggregations, Query DSL, Index templates, Index modules (index.mode lookup), Security. https://www.elastic.co/docs/

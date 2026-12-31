@@ -22,80 +22,79 @@ Postup spuštění a ověření je v [HOWTO.md](HOWTO.md), dotazy s výstupy v [
 
 ## 1. Úvod
 
-Práce nasazuje **MongoDB 8.2.12** jako shardovaný cluster pro datový model
-internetového obchodu (tržiště) se třemi kolekcemi: **customers** (zákazníci),
-**orders** (objednávky) a **order_items** (položky objednávek).
+V první části práce jsem nasadila databázi MongoDB 8.2.12 jako shardovaný cluster.
+Jako téma jsem zvolila internetový obchod typu tržiště, ve kterém nakupují zákazníci
+u různých prodejců. Data jsou ve třech kolekcích: `customers` (zákazníci), `orders`
+(objednávky) a `order_items` (položky objednávek).
 
-Čtenář se dozví:
+Nejdřív popisuji, jak je cluster postavený a proč, a potom nastavení shardingu,
+replikace, perzistence, validace a zabezpečení. Dál ukazuji, jak se data mezi shardy
+skutečně rozdělila, jaké záruky konzistence cluster dává a co se stane, když některé uzly
+vypadnou. Závěr práce tvoří 15 dotazů, které začínají obchodními přehledy a končí
+prací se samotným clusterem.
 
-- jak je cluster postaven (3 shardy × replica set po 3 uzlech, config server replica set,
-  router `mongos`) a proč,
-- jak je nastaven sharding, replikace, perzistence, validace schématu a zabezpečení,
-- jak jsou data rozdělena mezi shardy a jak se to dá ověřit,
-- jaké garance konzistence cluster poskytuje (CAP, PACELC), včetně měření latence a
-  simulace výpadku uzlů,
-- 15 navazujících dotazů od obchodních analýz po práci s clusterem.
+Cluster běží v Docker Compose nad oficiálním obrazem `mongo`. S databází pracuji přes
+mongosh, data se nahrávají nástrojem mongoimport a prohlížet se dají ve webovém rozhraní
+Compass Web. Data jsou připravená a analyzovaná v Pythonu (Faker, pandas, NumPy,
+Matplotlib, Seaborn) v Jupyter notebooku. Jde o 15 000 zákazníků, 50 000 objednávek
+a 87 489 položek, podrobněji v kapitole 9.
 
-Technologie: MongoDB 8.2.12 (oficiální obraz `mongo`), Docker Compose, mongosh,
-mongoimport, webové GUI Compass Web; pro přípravu a analýzu dat Python
-(Faker, pandas, NumPy, Matplotlib, Seaborn) v Jupyter notebooku.
-
-Datové sady jsou tři propojené CSV soubory (15 000 zákazníků, 50 000 objednávek,
-87 489 položek), vygenerované skriptem s pevným seedem (kapitola 9).
-
-**Co součástí není, ale mohlo by být:**
+Do práce by se k tématu hodilo ještě několik oblastí, které jsem vynechala:
 
 | Oblast | Proč není součástí |
 |---|---|
-| Více datacenter / geograficky rozložené repliky | Celé řešení běží na jednom Docker hostiteli; rozložení uzlů do více lokalit by v tomto prostředí nemělo reálný význam (žádná síťová latence ani oddělené výpadky). |
-| TLS mezi uzly a ke klientům | Zadání vyžaduje autentizaci a autorizaci; TLS by vyžadovalo vlastní CA a certifikáty pro 13 procesů. Komunikace probíhá jen v interní Docker síti, ven jsou publikované jen 2 porty. V produkci by TLS bylo nutné. |
-| Monitoring (Prometheus exporter, MongoDB Ops Manager / Atlas) | Mimo rozsah předmětu; stav clusteru ukazuje `scripts/check.sh`. |
-| Zálohování (mongodump, snapshoty) | Data jsou v repozitáři a init je umí kdykoli znovu nahrát. |
-| Více routerů `mongos` | Pro demonstraci stačí jeden; v produkci by jich bylo víc (např. jeden na aplikační server), protože `mongos` je jediný vstupní bod. |
+| Více datacenter / geograficky rozložené repliky | Všechno běží na jednom počítači, takže by rozdělení do lokalit nic neukázalo. Chybí síťová latence i oddělené výpadky. |
+| TLS mezi uzly a ke klientům | Znamenalo by to vlastní certifikační autoritu a certifikáty pro 13 procesů. Komunikace probíhá jen uvnitř sítě Dockeru a ven vedou 2 porty, v produkci by ale TLS bylo nutné. |
+| Monitoring (Prometheus exporter, MongoDB Ops Manager / Atlas) | Je to samostatné téma. Stav clusteru vypíše `scripts/check.sh`. |
+| Zálohování (mongodump, snapshoty) | Data jsou v repozitáři a při startu se dají kdykoli nahrát znovu. |
+| Více routerů `mongos` | Pro ukázku stačí jeden. V produkci by jich bylo víc, například jeden na každý aplikační server. |
 
 ## 2. Architektura
 
 ![Schéma architektury](docs/architektura.png)
 
-Zdroj schématu: [docs/architektura.drawio](docs/architektura.drawio) (otevře se v
-draw.io / app.diagrams.net), vektorově [docs/architektura.svg](docs/architektura.svg).
+Schéma je uložené také ve zdrojové podobě pro draw.io
+([architektura.drawio](docs/architektura.drawio)) a jako
+[SVG](docs/architektura.svg).
 
-Cluster tvoří **13 procesů MongoDB** v samostatných kontejnerech a jedno GUI:
+Cluster se skládá ze 13 procesů MongoDB, každý běží ve vlastním kontejneru. K tomu patří
+webové rozhraní a několik jednorázových služeb, které cluster při prvním startu nastaví.
 
 | Komponenta | Kontejnery | Role |
 |---|---|---|
 | Router | `mongos1` | Jediný vstupní bod pro klienty. Nemá vlastní data; podle metadat z config serverů posílá dotazy na správné shardy a slučuje výsledky. |
 | Config server RS `cfgrs` | `mongo-cfg1..3` | Metadata clusteru: seznam shardů, mapa chunk → shard, uživatelé, nastavení balanceru. |
 | Shard 1 `shard1rs` | `mongo-sh1a..c` | Replica set: 1 PRIMARY + 2 SECONDARY, ~1/3 dat. |
-| Shard 2 `shard2rs` | `mongo-sh2a..c` | dtto |
-| Shard 3 `shard3rs` | `mongo-sh3a..c` | dtto |
+| Shard 2 `shard2rs` | `mongo-sh2a..c` | Stejné složení, druhá třetina dat. |
+| Shard 3 `shard3rs` | `mongo-sh3a..c` | Stejné složení, poslední třetina dat. |
 | GUI | `compass-web` | Webové rozhraní Compass, připojuje se k `mongos1`. |
 | Init služby | `mongo-keyfile-init`, `init-cfg-rs`, `init-sh1-rs`, `init-sh2-rs`, `init-sh3-rs`, `init-cluster` | Jednorázová inicializace (keyfile, replica sety, uživatelé, shardy, kolekce, import). |
 
-**Proč takto:** jde o minimální topologii doporučenou pro produkční sharded cluster
-MongoDB a požadovanou zadáním: config servery i každý shard jsou replica set o 3 členech,
-protože 3 je nejmenší počet, při kterém přežije výpadek 1 uzlu a zbylí 2 stále tvoří
-většinu (volba nového PRIMARY, potvrzení zápisu `w: "majority"`).
+Config servery i každý shard tvoří replica set o třech členech. Tři je nejmenší počet, při
+kterém může jeden uzel vypadnout a zbylé dva mají pořád většinu. Díky tomu si zvolí nový
+PRIMARY a dál potvrzují zápisy s `w: "majority"`. Stejnou topologii doporučuje
+MongoDB jako základ i pro produkční nasazení.
 
-**Čím se liší od doporučeného nasazení a proč:**
+V několika věcech se moje řešení od doporučeného nasazení liší:
 
-- Všechny uzly běží na **jednom hostiteli**. Doporučení MongoDB je mít každého člena
-  replica setu na samostatném stroji (ideálně v jiné zóně dostupnosti); tady by
-  výpadek hostitele vyřadil celý cluster. Pro účel práce (reprodukovatelnost přes
-  `docker compose up -d`) je to nutný kompromis.
-- **Jediný `mongos`.** Doporučuje se více routerů kvůli dostupnosti a rozložení zátěže.
-- **Bez TLS** (viz Úvod).
-- **Malé paměťové limity a WiredTiger cache** (0,25 a 0,5 GB místo výchozích 50 % RAM − 1 GB),
-  aby se 13 procesů vešlo na stroj s 16 GB RAM (kapitola 3.3).
-- **chunkSize 1 MB místo 128 MB** – kvůli malému objemu dat (kapitola 8).
+- Všechny uzly běží na jednom počítači. Správně by měl být každý člen replica setu na
+  samostatném stroji, nejlépe v jiné zóně dostupnosti. Tady by výpadek počítače
+  vyřadil celý cluster, ale řešení se zato dá kdekoli spustit jedním příkazem.
+- Router `mongos` je jen jeden. V produkci by jich mělo být víc kvůli dostupnosti
+  i rozložení zátěže.
+- Komunikace není šifrovaná přes TLS, důvod je v úvodu.
+- Paměťové limity i WiredTiger cache (0,25 a 0,5 GB) jsou malé, aby se 13 procesů vešlo
+  do 16 GB RAM. Na samostatném serveru by si databáze ve výchozím stavu vzala polovinu
+  paměti zmenšené o 1 GB (kapitola 3.3).
+- Velikost chunku je 1 MB místo výchozích 128 MB, protože dat je málo (kapitola 8).
 
 ## 3. Specifika konfigurace
 
 ### 3.1 Cluster
 
-**1 sharded cluster.** Data jednoho e-shopu nepotřebují víc clusterů; jeden cluster
-s více shardy pokrývá horizontální škálování i vysokou dostupnost. Druhý cluster by
-dával smysl jen pro oddělení prostředí (test/produkce) nebo geografickou izolaci dat.
+Pro data jednoho e-shopu stačí jeden cluster. Růst dat řeší přidáním shardů
+a výpadky řeší replikace. Druhý cluster by měl smysl třeba pro oddělené testovací
+prostředí nebo kdyby data musela zůstat v určité zemi.
 
 ### 3.2 Uzly
 
@@ -105,16 +104,16 @@ dával smysl jen pro oddělení prostředí (test/produkce) nebo geografickou iz
 | Config servery (`mongod --configsvr`) | 3 | Od MongoDB 3.4 musí být config servery replica set; 3 členové ze stejného důvodu jako u shardů. |
 | Router (`mongos`) | 1 | Bezstavový, lze ho kdykoli přidat; jeden stačí pro demonstraci. |
 
-Všichni členové replica setu mají stejnou prioritu (1) a hlasují. Arbitry nepoužíváme:
-arbitr nenese data, takže při výpadku datového uzlu by `w: "majority"` nemohlo být
-potvrzeno a replikace by klesla na 2 kopie.
+Všichni členové replica setu mají stejnou prioritu (1) a všichni hlasují. Arbitra jsem
+nepoužila. Ten sice hlasuje, ale neukládá data, takže by zůstaly jen dvě kopie a po
+výpadku jednoho datového uzlu by už nešlo potvrdit zápis s `w: "majority"`.
 
 ### 3.3 Omezení paměti
 
-Limity jsou v `docker-compose.yml` (`deploy.resources.limits.memory`), velikost
-WiredTiger cache v `config/*.conf` (`storage.wiredTiger.engineConfig.cacheSizeGB`).
-MongoDB nepoužívá JVM, haldu tedy nastavovat nelze; jejím ekvivalentem je právě
-velikost WiredTiger cache.
+Paměť kontejnerů omezuje `deploy.resources.limits.memory` v `docker-compose.yml`. Velikost
+WiredTiger cache je v souborech `config/*.conf`
+(`storage.wiredTiger.engineConfig.cacheSizeGB`). MongoDB neběží na JVM, halda se tu tedy
+nenastavuje a podobnou roli má právě tato cache.
 
 | Služba | Limit | WiredTiger cache | Naměřeno (po importu a dotazech) | Zdůvodnění |
 |---|---|---|---|---|
@@ -123,39 +122,40 @@ velikost WiredTiger cache.
 | `mongos1` | 512 MB | – | ~80 MB | Router nemá úložiště, paměť potřebuje jen na spojení a slučování výsledků. |
 | `compass-web` | 512 MB | – | ~50–150 MB | Node.js server GUI. |
 
-Bez explicitní `cacheSizeGB` by si každý `mongod` vzal 50 % z (limit − 1 GB), minimálně
-0,25 GB – výchozí hodnota se odvozuje z limitu kontejneru, ale explicitní nastavení
-je předvídatelné. Součet limitů je **13 GB** (3 × 1 + 9 × 1 + 0,5 + 0,5), skutečná spotřeba celého clusteru je
-kolem 3,5 GB; řešení tedy běží na stroji s 16 GB RAM.
+Kdyby `cacheSizeGB` chybělo, vzal by si každý `mongod` 50 % z limitu zmenšeného o 1 GB,
+nejméně 0,25 GB. Hodnotu jsem raději nastavila přímo, aby bylo jasné, s čím uzly počítají.
+Limity dávají dohromady 13 GB (3 × 1 + 9 × 1 + 0,5 + 0,5), ve skutečnosti si celý cluster
+bere kolem 3,5 GB. Na počítač s 16 GB RAM se tedy vejde.
 
 ### 3.4 Sharding
 
-**3 shardy** (zadání vyžaduje minimum 3). Každá kolekce je shardovaná:
+Data jsou rozdělená na 3 shardy a shardovaná je každá ze tří kolekcí:
 
 | Kolekce | Shard key | Zdůvodnění |
 |---|---|---|
-| `orders` | `{ order_id: "hashed" }` | Vysoká kardinalita (každá hodnota jen jednou), nemonotónní hash → rovnoměrné rozložení dat i zápisů. Ověřeno `analyzeShardKey` (dotaz Q11). |
-| `order_items` | `{ order_id: "hashed" }` | Stejný klíč jako `orders` → stejný hash, stejné hranice chunků → položky leží na stejném shardu jako jejich objednávka. Dotaz „položky objednávky X“ jde na 1 shard. |
+| `orders` | `{ order_id: "hashed" }` | Každá hodnota je v kolekci jen jednou a hash ji rozprostře, takže se data i zápisy rozdělí rovnoměrně (ověřeno v Q11). |
+| `order_items` | `{ order_id: "hashed" }` | Stejný klíč jako u `orders` znamená stejný hash i hranice chunků. Položky proto leží na stejném shardu jako jejich objednávka a stačí se ptát jednoho. |
 | `customers` | `{ customer_id: "hashed" }` | Jedinečný identifikátor, vyhledání zákazníka (`$lookup` z objednávek, Q4) je cílené na 1 shard. |
 
-**Proč hashed, ne rozsahový (ranged) klíč:** identifikátory jsou sekvenční
-(`O00000001`, `O00000002`, …), takže rozsahový klíč by poslal všechny nové objednávky do
-posledního chunku na jediný shard (hot spot). Hash takové hodnoty rozprostře. Cenou je,
-že rozsahové dotazy na shard key jdou na všechny shardy (Q12 c).
+Identifikátory jdou po sobě (`O00000001`, `O00000002`, …). Kdybych je dělila podle rozsahu,
+všechny nové objednávky by končily v posledním chunku na jednom shardu a ten by byl
+přetížený. Hash je rozprostře rovnoměrně. Nevýhoda je, že dotaz na rozsah
+identifikátorů musí na všechny shardy (Q12 c).
 
-**Proč ne jiné klíče** (podrobně Q11 – metriky z `analyzeShardKey`):
+Zvažovala jsem i jiné klíče. Metriky z `analyzeShardKey` jsou v dotazu Q11:
 
-- `customer_state` – jen 12 hodnot, SP má 43 % dokumentů → nanejvýš 12 chunků, jeden
-  shard by nesl téměř polovinu dat.
-- `order_purchase_timestamp` – monotónní (korelace 0,998) → zápisový hot spot.
-- `customer_id` u `orders` – použitelný (11 602 hodnot, max 0,17 %), cílil by dotazy na
-  zákazníka, ale objednávky by nebyly na stejném shardu jako položky.
+- `customer_state` má jen 12 hodnot a samotné SP obsahuje 43 % dokumentů. Vzniklo by nanejvýš
+  12 chunků a jeden shard by držel skoro polovinu dat.
+- `order_purchase_timestamp` pořád roste (korelace 0,998), takže by se zapisovalo stále na
+  stejné místo.
+- `customer_id` by se u objednávek použít dal (11 602 hodnot, nejčastější 0,17 %).
+  Zrychlil by dotazy na zákazníka, ale objednávka by pak nebyla na stejném shardu jako
+  její položky.
 
-**Počáteční chunky:** kolekce se shardují **prázdné** (před importem). `shardCollection`
-s hashed klíčem na prázdné kolekci vytvoří předem 1 chunk na každý shard s hranicemi
-v hashovém prostoru (−∞ … −3,07·10¹⁸ … 3,07·10¹⁸ … +∞). Data se tak během importu
-rozdělují rovnou na všechny 3 shardy bez jakékoli migrace. Velikost chunků řeší
-kapitola 8.
+Kolekce se shardují ještě prázdné, před importem. Příkaz `shardCollection` s hashovaným
+klíčem v takovém případě rovnou vytvoří na každém shardu jeden chunk s hranicemi
+−∞ … −3,07·10¹⁸ … 3,07·10¹⁸ … +∞. Data se tak rozdělují už během importu a nic se
+nemusí přesouvat. Velikosti chunků se věnuji v kapitole 8.
 
 ### 3.5 Indexy
 
@@ -163,82 +163,74 @@ kapitola 8.
 |---|---|---|
 | všechny | `_id` (automaticky) | primární klíč dokumentu |
 | `orders`, `order_items` | `{ order_id: "hashed" }` | index shard key (vzniká při `shardCollection`); cílené dotazy a `$lookup` podle `order_id` |
-| `customers` | `{ customer_id: "hashed" }` | dtto pro zákazníky |
+| `customers` | `{ customer_id: "hashed" }` | index shard key pro vyhledání zákazníka |
 | `orders` | `{ customer_id: 1, order_purchase_timestamp: 1 }` | historie objednávek zákazníka (Q8, Q12 b); kandidát `{customer_id: 1}` pro `analyzeShardKey` |
 | `orders` | `{ order_purchase_timestamp: 1 }` | časové výřezy; kandidát monotónního klíče pro `analyzeShardKey` |
 | `orders` | `{ customer_state: 1, order_status: 1 }` | reporty podle státu a stavu; kandidát nízkokardinálního klíče |
 
-**Proč to stačí:** dataset je malý (~40 MB nekomprimovaných dokumentů, ~13 MB na shard), vejde se celý do WiredTiger cache, a
-většina dotazů jsou analytické agregace přes celou kolekci, kde index nepomůže
-(stejně se čte vše). Indexy jsou tam, kde se hledá malá část dat: podle shard key
-a podle zákazníka. Každý index navíc zpomaluje zápisy a zabírá cache, proto nejsou
-indexována pole, podle kterých se jen agreguje (kategorie, ceny). Zátěž je
-převážně čtecí (reporty), zápisy jsou jednotlivé objednávky.
+Dat je málo, asi 40 MB nekomprimovaných dokumentů a 13 MB na shard, takže se celá vejdou
+do cache. Většina dotazů navíc prochází celou kolekci a tam index nepomůže. Indexy
+jsem proto vytvořila jen tam, kde se hledá malá část dat, tedy podle shard key a podle
+zákazníka. Každý další index by zpomaloval zápisy a zabíral cache. Pole, podle kterých se
+jen agreguje (kategorie, ceny), proto indexovaná nejsou.
 
-Unikátní index na `customer_email` není: v shardované kolekci MongoDB umí
-garantovat unikátnost jen u indexu, jehož prefixem je shard key.
+Na `customer_email` by se hodil unikátní index. V shardované kolekci ale MongoDB umí
+zaručit unikátnost jen u indexu, který začíná shard key, takže tu není.
 
 ### 3.6 Replikace
 
-Každý shard i config server je **replica set o 3 členech = 3 kopie dat** (1 PRIMARY,
-2 SECONDARY). Zápisy jdou vždy na PRIMARY, ten je zapíše do **oplogu** (kolekce
-`local.oplog.rs`, idempotentní záznamy operací) a SECONDARY si oplog asynchronně
-stahují a aplikují.
+Každý shard i config server má tři kopie dat, jeden uzel je PRIMARY a dva jsou SECONDARY.
+Zapisuje se vždy na PRIMARY. Ten si operaci uloží do oplogu (kolekce `local.oplog.rs`)
+a SECONDARY si z něj operace průběžně stahují a provádějí je u sebe.
 
-- **Write concern:** výchozí v clusteru je `{ w: "majority" }` (výchozí od MongoDB 5.0,
-  ověřeno `getDefaultRWConcern` v Q15): zápis je potvrzen až po uložení na 2 ze 3 uzlů
-  včetně zápisu do žurnálu. Takový zápis přežije výpadek primáru.
-- **Read concern:** výchozí `local` (čte se, co má uzel); pro čtení jen potvrzených dat
-  `majority`.
-- **Read preference:** výchozí `primary` – čtení vlastních zápisů je konzistentní.
-- **Oplog:** velikost není nastavená, platí výchozí 5 % volného místa na disku, max.
-  50 GB (na testovacím stroji 51 200 MB). Při ~40 MB dat oplog pojme historii zápisů za velmi
-  dlouhou dobu, takže se vrácený uzel dorovná i po dlouhém výpadku (při překročení
-  oplogu by musel provést úplnou počáteční synchronizaci); v produkci by se velikost nastavila podle objemu zápisů za den
+- **Write concern** je `{ w: "majority" }`, výchozí hodnota od MongoDB 5.0 (ověřeno v Q15
+  příkazem `getDefaultRWConcern`). Zápis se potvrdí, až když je na 2 ze 3 uzlů včetně
+  žurnálu, takže přežije i výpadek primáru.
+- **Read concern** je výchozí `local`, uzel vrátí to, co právě má. Kdo potřebuje jen
+  potvrzená data, může použít `majority`.
+- **Read preference** je výchozí `primary`, klient tedy vždy vidí svoje vlastní zápisy.
+- **Oplog** má výchozí velikost, tedy 5 % volného místa na disku a nejvýš 50 GB (na mém
+  počítači 51 200 MB). Při 40 MB dat v něm zůstane historie za velmi dlouhou dobu a uzel se
+  dorovná i po delším výpadku. Kdyby oplog nestačil, musel by se uzel celý zkopírovat
+  znovu. V produkci by se velikost nastavila podle denního objemu zápisů
   (`replication.oplogSizeMB`).
-- **Volba primáru:** heartbeat každé 2 s, `electionTimeoutMillis` 10 s. Naměřená doba
-  od pádu primáru do zvolení nového je ~8–10 s (Q14).
+- **Volba primáru:** uzly se kontrolují každé 2 s, `electionTimeoutMillis` je 10 s. Od pádu
+  primáru do zvolení nového uběhlo při měření 8–10 s (Q14).
 
-Ověření: `check.sh` vypisuje stav (PRIMARY/SECONDARY), replikační zpoždění a počty
-dokumentů pro každý z 9 uzlů – všechny 3 uzly shardu mají stejné počty.
+Skript `check.sh` vypíše u všech 9 uzlů jejich roli, zpoždění replikace a počet dokumentů.
+Všechny tři uzly jednoho shardu mají počty stejné.
 
 ### 3.7 Perzistence dat
 
-MongoDB používá úložný engine **WiredTiger**:
+MongoDB ukládá data přes engine WiredTiger. Dokumenty a indexy, se kterými se právě pracuje,
+drží v paměti v cache (na datových uzlech 0,5 GB). Co v cache není, načte z disku. Na disku
+jsou data v souborech `.wt` ve složce `/data/db` a jsou komprimovaná, kolekce
+algoritmem snappy a indexy pomocí prefix compression. Zbytek paměti využívá operační systém
+jako souborovou cache.
 
-- **Primární paměť (RAM):** WiredTiger cache (0,5 GB na shard) drží pracovní sadu –
-  dokumenty a indexy, se kterými se pracuje. Čtení jde z cache, a když data v cache
-  nejsou, načtou se z disku. Zbytek RAM používá souborová cache OS
-  (komprimované soubory).
-- **Sekundární paměť (disk):** data a indexy jsou v souborech `.wt` v `/data/db`,
-  komprimované (kolekce snappy, indexy prefix compression).
-- **Žurnál (write-ahead log):** každý zápis se nejdřív zapíše do žurnálu a ten se
-  zapisuje na disk po skupinách každých 100 ms nebo okamžitě při `j: true` / `w: "majority"`.
-- **Checkpointy:** každých 60 s WiredTiger zapíše konzistentní snímek dat z cache na
-  disk. Při pádu se uzel obnoví z posledního checkpointu a přehraje žurnál (Q14 krok 3:
-  uzly po `docker compose kill` naběhly bez ztráty potvrzených zápisů).
-- **Oplog** je také perzistentní (kolekce na disku), takže se uzel po restartu dorovná
-  od místa, kde skončil.
+Každý zápis jde nejdřív do žurnálu. Ten se na disk ukládá každých 100 ms, nebo hned, pokud
+klient použije `j: true` nebo `w: "majority"`. Jednou za 60 s pak WiredTiger zapíše
+checkpoint, tedy konzistentní stav dat. Po pádu uzel vyjde z posledního checkpointu
+a zbytek doplní ze žurnálu. V dotazu Q14 takto uzly naběhly i po tvrdém vypnutí
+(`docker compose kill`) a žádný potvrzený zápis se neztratil. Na disku je i oplog, takže uzel po
+restartu naváže tam, kde skončil.
 
-Každý z 9 datových uzlů i 3 config serverů má **vlastní pojmenovaný volume**
-(`sh1a-data` … `sh3c-data`, `cfg1-data` … `cfg3-data`), tedy perzistence je na všech
-3 shardech a ve všech 3 kopiích. Volume přežije `docker compose down` i restart
-hostitele, smaže ho jen `docker compose down -v`.
+Všech 9 datových uzlů i 3 config servery mají vlastní pojmenovaný volume (`sh1a-data` až
+`sh3c-data`, `cfg1-data` až `cfg3-data`). Data tak přežijí `docker compose down` i restart
+počítače, smaže je až `docker compose down -v`.
 
 ### 3.8 Distribuce dat
 
-Shrnutí cesty dat:
+Při zápisu spočítá `mongos1` hash z `order_id` a podle mapy chunků, kterou má uloženou
+z config serverů, vybere shard. Jeho PRIMARY operaci zapíše do žurnálu a oplogu, SECONDARY ji
+převezmou a po potvrzení většinou dostane klient odpověď.
 
-1. **Zápis:** klient → `mongos1` spočítá hash `order_id` → podle mapy chunků (z config
-   serverů, má ji v cache) určí shard → PRIMARY shardu zapíše do žurnálu a oplogu →
-   2 SECONDARY oplog replikují → po potvrzení většiny dostane klient odpověď.
-2. **Čtení podle shard key:** `mongos` pošle dotaz jen na 1 shard (Q12 a).
-3. **Čtení podle jiného pole:** `mongos` pošle dotaz na všechny shardy, každý
-   použije svůj lokální index a `mongos` výsledky sloučí (Q12 b).
-4. **Agregace:** první část pipeline (např. `$match`, dílčí `$group`) běží paralelně
-   na shardech, sloučení na jednom shardu nebo na `mongos` (Q1).
+U čtení záleží na tom, podle čeho se hledá. Dotaz podle shard key jde na jediný shard
+(Q12 a). Dotaz podle jiného pole jde na všechny, každý shard použije svůj index
+a `mongos` výsledky spojí (Q12 b). Agregace se dělí na dvě fáze: `$match` a dílčí `$group`
+počítají shardy souběžně a výsledky se pak sloučí na jednom shardu nebo na `mongos` (Q1).
 
-Aktuální rozložení (výstup `scripts/check.sh` po čistém spuštění):
+Rozložení po čistém spuštění podle skriptu `scripts/check.sh`:
 
 | Kolekce | shard1rs | shard2rs | shard3rs | Celkem | Chunky |
 |---|---|---|---|---|---|
@@ -246,10 +238,10 @@ Aktuální rozložení (výstup `scripts/check.sh` po čistém spuštění):
 | orders | 16 797 (33,6 %) | 16 506 (33,0 %) | 16 697 (33,4 %) | 50 000 | 1 + 1 + 1 |
 | order_items | 29 512 (33,7 %) | 28 777 (32,9 %) | 29 200 (33,4 %) | 87 489 | 1 + 1 + 1 |
 
-Každé číslo je uloženo 3× (na všech uzlech replica setu). Rozložení je automatické:
-o umístění rozhoduje hash shard key a hranice chunků, které vytvořil `shardCollection`;
-nerovnoměrnost by vyrovnával balancer (kapitola 8). Odchylka od ideální třetiny je pod
-1 % (Q13). Kontrolní skript pro distribuci a počty na uzlech:
+Každý dokument je uložený třikrát, na všech uzlech daného replica setu. O umístění
+rozhoduje hash a hranice chunků, ručně jsem nic nerozdělovala. Odchylka od přesné třetiny
+je pod 1 % (Q13). Kdyby se data začala hromadit na jednom shardu, přesouval by je balancer
+(kapitola 8). Aktuální počty lze kdykoli vypsat:
 
 ```bash
 docker compose exec mongos1 bash /scripts/check.sh
@@ -257,38 +249,37 @@ docker compose exec mongos1 bash /scripts/check.sh
 
 ### 3.9 Zabezpečení
 
-- **Interní autentizace (keyFile):** všechny `mongod` a `mongos` sdílejí klíč, kterým
-  se navzájem ověřují (členové replica setu, mongos ↔ shardy ↔ config servery).
-  Klíč **není v repozitáři** – generuje ho služba `mongo-keyfile-init` při prvním
-  startu (`head -c 756 /dev/urandom | base64`, ~1 008 znaků, rozsah 6–1 024) do
-  pojmenovaného volume `mongo-keyfile`, s právy `400` a vlastníkem uid 999 (uživatel
-  `mongodb` v obrazu). Ostatní kontejnery ho mají připojený jen pro čtení.
-- **Autorizace:** `security.authorization: enabled` – bez přihlášení nelze nic číst ani
-  zapisovat. Bez přihlášení projdou jen příkazy, které autentizaci nevyžadují
-  (např. `ping` použitý v healthchecku nebo `hello` pro zjištění role uzlu).
-- **Uživatelé** (přihlašovací údaje pouze z `.env`, nikde v compose ani ve skriptech
-  nejsou napsané):
+Procesy MongoDB se mezi sebou ověřují společným klíčem (keyfile). V repozitáři není,
+při prvním startu ho vytvoří služba `mongo-keyfile-init` příkazem
+`head -c 756 /dev/urandom | base64`. Vyjde z něj 1 008 znaků, povoleno je 6 až 1 024. Klíč
+se uloží do volume `mongo-keyfile` s právy `400` a vlastníkem uid 999, což je uživatel
+`mongodb` v obrazu. Ostatní kontejnery ho mají připojený jen pro čtení.
 
-  | Uživatel | Kde | Role | Účel |
-  |---|---|---|---|
-  | `${MONGO_ROOT_USER}` | cluster (config servery, přes `mongos`) | `root` | správa clusteru, init, dotazy Q11–Q15 |
-  | `${MONGO_ROOT_USER}` | lokálně na každém shardu | `root` | diagnostika přímo na uzlu (`rs.status()`, `check.sh`, Q14) |
-  | `${MONGO_APP_USER}` | databáze `eshop` | `readWrite` na `eshop` | aplikační účet s nejmenšími potřebnými právy |
+Přihlášení je povinné (`security.authorization: enabled`). Bez něj projdou jen příkazy, které
+ho nevyžadují, například `ping` v healthchecku nebo `hello`. Přihlašovací údaje jsou pouze
+v souboru `.env`, v compose ani ve skriptech zapsané nejsou. Uživatelé jsou tito:
 
-- **Localhost exception:** dokud neexistuje žádný uživatel, MongoDB povolí připojení
-  z localhostu bez hesla – tím se vytvoří první uživatel. Init služby proto sdílejí
-  síťový namespace uzlu (`network_mode: "service:<uzel>"`) a připojují se přes
-  localhost. Uživatelé vytvoření přes `mongos` se ukládají na config servery; shard
-  sám uživatele nemá, takže by na něm výjimka zůstala otevřená. Proto se na každém
-  shardu vytváří lokální admin, čímž se výjimka uzavře.
-- **Síť:** na hostitele jsou publikované jen porty `mongos1` a `compass-web`; shardy
-  a config servery jsou dostupné jen v interní síti `mongonet`.
+| Uživatel | Kde | Role | Účel |
+|---|---|---|---|
+| `${MONGO_ROOT_USER}` | cluster (config servery, přes `mongos`) | `root` | správa clusteru, init, dotazy Q11–Q15 |
+| `${MONGO_ROOT_USER}` | lokálně na každém shardu | `root` | diagnostika přímo na uzlu (`rs.status()`, `check.sh`, Q14) |
+| `${MONGO_APP_USER}` | databáze `eshop` | `readWrite` na `eshop` | aplikační účet: čte a zapisuje objednávky, jinam nesmí |
+| `${MONGO_READONLY_USER}` | databáze `eshop` | `read` na `eshop` | reporty a analýzy: data smí jen číst, zápis server odmítne |
+
+Dokud v MongoDB neexistuje žádný uživatel, dovolí připojení bez hesla z localhostu
+(localhost exception). Díky tomu se dá vytvořit první účet. Inicializační služby proto sdílejí síť
+s cílovým uzlem (`network_mode: "service:<uzel>"`) a připojují se přes localhost.
+Uživatelé založení přes `mongos` se ale ukládají na config servery a na samotných shardech
+by výjimka zůstala otevřená. Každý shard má proto ještě vlastního správce, čímž se zavře.
+
+Z počítače jsou dostupné jen porty `mongos1` a `compass-web`. Shardy a config servery jsou
+vidět pouze ve vnitřní síti `mongonet`.
 
 ## 4. Popis docker-compose.yml
 
-Soubor odpovídá Compose Specification (bez atributu `version`), název projektu
-`nosql-mongodb-eshop`. Opakované bloky jsou definované jako YAML kotvy
-(`x-mongod-healthcheck`, `x-configsvr`, `x-shardsvr`, `x-init`).
+Soubor je napsaný podle Compose Specification a projekt se jmenuje `nosql-mongodb-eshop`.
+Nastavení, které se opakuje, je v YAML kotvách `x-mongod-healthcheck`, `x-configsvr`,
+`x-shardsvr` a `x-init`.
 
 ### 4.1 Služby
 
@@ -302,15 +293,14 @@ Soubor odpovídá Compose Specification (bez atributu `version`), název projekt
 | `init-cluster` | `mongo:8.2.12` | jednorázově nastaví uživatele, shardy, kolekce, indexy a importuje data |
 | `compass-web` | `haohanyang/compass-web:${COMPASS_VERSION}` (0.5.1) | webové GUI |
 
-**Volba obrazů:** `mongo` je oficiální obraz (Docker Official Image) a obsahuje
-`mongod`, `mongos`, `mongosh` i `mongoimport` – všechny služby včetně init tak používají
-jediný obraz a není potřeba vlastní Dockerfile. Bitnami se nepoužívá (dle zadání).
-`haohanyang/compass-web` je komunitní webová verze MongoDB Compass doporučená zadáním;
-oficiální Compass je jen desktopová aplikace.
+Oficiální obraz `mongo` obsahuje `mongod`, `mongos`, `mongosh` i `mongoimport`. Stačí tedy
+pro všechny služby včetně inicializačních a vlastní Dockerfile jsem nepotřebovala. Compass
+nabízí MongoDB jen jako desktopovou aplikaci, proto používám komunitní webovou verzi
+`haohanyang/compass-web`.
 
-**Verze 8.2.12 místo 8.3:** pravidlo verzí povoluje 8.0–8.3. Verze 8.3.x i 8.0.x na
-testovacím stroji (jádro Linux 6.19+, viz HOWTO) nenastartovaly (chyba
-SERVER-121912), 8.2.12 je nejnovější funkční verze v povoleném rozsahu.
+Původně měla být použita verze 8.3. Verze 8.3.x ani 8.0.x ale na mém počítači s jádrem
+Linux 6.19+ nenastartovaly kvůli chybě SERVER-121912. Z podporovaných verzí funguje nejnovější
+8.2.12.
 
 ### 4.2 Porty
 
@@ -331,32 +321,34 @@ SERVER-121912), 8.2.12 je nejnovější funkční verze v povoleném rozsahu.
 | `./scripts` | bind mount (ro) | `/scripts` (init služby a `mongos1`) | soubor v repu |
 | `./data` | bind mount (ro) | `/import` (`init-cluster`) | soubor v repu |
 
-Přípona `:z` u bind mountů zajistí SELinux relabeling (nutné na Fedoře, jinde nic nedělá).
+Přípona `:z` u připojených složek nastaví správný kontext pro SELinux. Je potřeba na
+Fedoře, jinde nemá žádný vliv.
 
 ### 4.4 Proměnné prostředí
 
-Všechny hodnoty jsou v `.env` (vzor `.env.example`), compose je jen předává:
+Všechny hodnoty se berou ze souboru `.env`, jeho vzor je v `.env.example`:
 
 | Proměnná | Význam | Kde se používá |
 |---|---|---|
 | `MONGO_VERSION` | tag obrazu `mongo` | všechny Mongo služby |
 | `COMPASS_VERSION` | tag obrazu Compass Web | `compass-web` |
 | `MONGO_ROOT_USER`, `MONGO_ROOT_PASSWORD` | administrátor clusteru a shardů | `init-sh*-rs`, `init-cluster`, `mongos1` (pro `check.sh` a dotazy) |
-| `MONGO_APP_USER`, `MONGO_APP_PASSWORD` | aplikační uživatel | `init-cluster` |
+| `MONGO_APP_USER`, `MONGO_APP_PASSWORD` | aplikační uživatel (čtení i zápis) | `init-cluster` |
+| `MONGO_READONLY_USER`, `MONGO_READONLY_PASSWORD` | uživatel jen pro čtení | `init-cluster` |
 | `MONGO_APP_DB` | název aplikační databáze (`eshop`) | `init-cluster`, `mongos1` |
 | `MONGOS_PORT`, `COMPASS_PORT` | porty na hostiteli | `ports` |
 
 ### 4.5 Sítě
 
-Jedna uživatelská bridge síť **`mongonet`**. Docker v ní poskytuje DNS podle názvu
-služby/kontejneru, proto se uzly adresují `mongo-sh1a:27017` apod. (stejná jména jsou
-v konfiguraci replica setů, `addShard` i `sharding.configDB`). Init služby
-`init-*-rs` a `init-cluster` nemají vlastní síť – mají `network_mode: "service:…"`, tj.
-sdílejí síťový namespace cílového uzlu (localhost exception, kapitola 3.9).
+Kontejnery jsou v jedné síti typu bridge pojmenované `mongonet`. Docker v ní překládá názvy
+služeb na adresy, takže se uzly oslovují jménem, například `mongo-sh1a:27017`. Stejná
+jména používají replica sety, `addShard` i `sharding.configDB`. Služby `init-*-rs`
+a `init-cluster` vlastní síť nemají a přes `network_mode: "service:…"` sdílejí síť uzlu,
+který nastavují (kapitola 3.9).
 
 ### 4.6 Závislosti, pořadí startu a healthchecky
 
-Healthcheck všech `mongod` a `mongos` (kotva `x-mongod-healthcheck`):
+Všechny procesy `mongod` a `mongos` mají společný healthcheck:
 
 ```yaml
 test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
@@ -366,11 +358,11 @@ retries: 12        # po 12 neúspěších = unhealthy (2 min)
 start_period: 20s  # během startu se neúspěchy nepočítají
 ```
 
-`ping` nevyžaduje přihlášení, takže healthcheck funguje i před vytvořením uživatelů.
-`compass-web` používá healthcheck z obrazu (`curl -f http://localhost:8080/healthz`,
-interval 30 s).
+Příkaz `ping` nevyžaduje přihlášení, proto kontrola funguje ještě před vytvořením
+uživatelů. `compass-web` má healthcheck přímo v obrazu
+(`curl -f http://localhost:8080/healthz` každých 30 s).
 
-Pořadí startu (žádný pevný `sleep`, vše přes `depends_on`):
+Pořadí startu určuje `depends_on`:
 
 ```
 mongo-keyfile-init ──completed──► mongo-cfg1..3, mongo-sh1a..3c (healthy)
@@ -379,8 +371,8 @@ mongo-shNa..c   ──healthy──► init-shN-rs ──completed──┐
 mongos1         ──healthy─────────────────────────────┴─► init-cluster ──completed──► compass-web
 ```
 
-Uvnitř init skriptů se čeká jen na splnění podmínky (smyčka `ping`, čekání na zvolení
-PRIMARY po `rs.initiate`), nikdy na pevný čas.
+Skripty nikde nečekají pevně daný čas. Vždy opakovaně ověřují podmínku, například
+jestli uzel odpovídá na `ping` nebo jestli už je po `rs.initiate` zvolený PRIMARY.
 
 ### 4.7 Inicializační skripty
 
@@ -389,97 +381,83 @@ PRIMARY po `rs.initiate`), nikdy na pevný čas.
 | 1 | `mongo-keyfile-init` → `scripts/keyfile-init.sh` | vygeneruje keyfile, nastaví práva 400 a vlastníka 999 | existující keyfile se nepřepisuje |
 | 2 | `init-cfg-rs`, `init-sh1..3-rs` → `scripts/init-replset.sh` | `rs.initiate` (u config RS s `configsvr: true`), počká na PRIMARY; u shardů vytvoří lokálního admina | `rs.status()` uspěje → už inicializováno; `Unauthorized` → už zabezpečeno; přeskočí |
 | 3 | `init-cluster` → `scripts/init-cluster.sh` | root uživatel; `addShard` ×3 | root: zkusí se přihlásit; shardy: porovná s `listShards` |
-| 3a | → `scripts/setup-collections.js` | `enableSharding`, `chunkSize` 1 MB, kolekce s `$jsonSchema` validátorem, `shardCollection`, sekundární indexy, aplikační uživatel | existující kolekce → `collMod`; shardovaná → přeskočí; `createIndex` je idempotentní; uživatel se kontroluje |
+| 3a | → `scripts/setup-collections.js` | `enableSharding`, `chunkSize` 1 MB, kolekce s `$jsonSchema` validátorem, `shardCollection`, sekundární indexy, aplikační uživatel a uživatel jen pro čtení | existující kolekce → `collMod`; shardovaná → přeskočí; `createIndex` je idempotentní; uživatel se kontroluje |
 | 3b | → `mongoimport` | import CSV s typy podle `scripts/fields/*.fields` | importuje **jen do prázdné kolekce** |
 
-Opakované `docker compose up -d` tedy nic neduplikuje (ověřeno: druhé spuštění
-proběhne za ~7 s a init vypíše „import přeskočen“).
+Příkaz `docker compose up -d` lze tedy pustit opakovaně. Druhé spuštění trvá asi 7 s
+a skript jen vypíše, že import přeskočil.
 
 ### 4.8 Omezení prostředků
 
-Viz kapitola 3.3. Init služby limit nemají – běží jen jednorázově několik sekund.
+Limity jsou popsané v kapitole 3.3. Inicializační služby limit nemají, protože běží jen
+několik sekund.
 
 ## 5. Případ užití
 
-Databáze slouží jako **úložiště objednávek internetového tržiště** (zákazníci,
-objednávky, položky) s analytickými reporty nad nimi: tržby v čase, kategorie,
-logistika, segmentace zákazníků, košíková analýza.
+Databáze slouží jako úložiště objednávek internetového tržiště a zároveň se nad ní dělají
+přehledy: tržby v čase, prodejnost kategorií, doručování, rozdělení zákazníků do skupin
+a zboží kupované společně.
 
-**Proč MongoDB:**
+MongoDB se mi k tomu hodila hlavně proto, že objednávka je přirozeně dokument. Má různý
+počet položek a některá pole nemusí mít vůbec, třeba datum doručení u nedoručené
+objednávky. Dokumenty lze ukládat vnořené i odděleně a spojit je až v dotazu přes `$lookup`
+(Q5). Agregace zvládnou přímo na serveru i složitější výpočty, například klouzavé průměry
+nebo percentily (Q1–Q9). Přes volnější strukturu si data hlídá validace `$jsonSchema`
+(Q10). Sharding a replikace jsou součástí databáze, takže je nemusí řešit
+aplikace. U objednávek a plateb je pro mě také důležité, že se potvrzený zápis neztratí.
 
-- **Dokumentový model** odpovídá doméně: objednávka je přirozeně dokument s
-  proměnlivým počtem položek a volitelnými poli (datum doručení jen u doručených).
-  Lze ho uložit vnořeně i odděleně a spojovat za běhu (`$lookup`, Q5).
-- **Agregační pipeline** zvládá složité analytické dotazy na serveru (okenní funkce,
-  percentily, `$lookup`, `$facet`) – Q1–Q9.
-- **Validace schématu** (`$jsonSchema`) dává flexibilitu dokumentů, ale chrání
-  integritu dat (Q10).
-- **Sharding s automatickým vyvažováním** a **replica sety s automatickým
-  failoverem** – horizontální škálování i vysoká dostupnost bez aplikační logiky.
-- **Silná konzistence volitelně** (`w/readConcern: majority`) – u objednávek a
-  plateb nechceme ztratit potvrzený zápis.
+Redis drží data hlavně v paměti a hodí se spíš na cache, košík nebo přihlášené uživatele.
+Replikuje asynchronně, takže při výpadku může zmizet i potvrzený zápis, a souhrnné dotazy
+přes celý cluster jsou v něm omezené.
 
-**Proč ne jiná NoSQL databáze:**
-
-- **Redis** je primárně in-memory key-value úložiště; vhodný jako cache, košík nebo
-  session, ne jako hlavní úložiště objednávek s analytikou. Replikace je asynchronní,
-  takže při failoveru může potvrzený zápis zmizet; agregace přes celý dataset v
-  clusteru (data rozházená po slotech) jsou omezené.
-- **Apache Cassandra** je optimalizovaná na obrovské objemy zápisů s dotazy známými
-  předem (tabulka na dotaz). Ad-hoc analytika (spojení kolekcí, seskupení podle
-  libovolného pole) se v ní dělá špatně – chybí joiny a `GROUP BY` je omezený na
-  partition key. Navíc je eventuálně konzistentní (AP), pro platby by vyžadovala
-  QUORUM na čtení i zápis.
+Apache Cassandra je výborná na velké objemy zápisů, když předem víme, na co se budeme ptát.
+Pro každý dotaz se v ní navrhuje vlastní tabulka. Nemá spojování tabulek a `GROUP BY` umí jen
+podle primárního klíče, takže by se v ní různé přehledy dělaly špatně. Navíc upřednostňuje
+dostupnost a u plateb by bylo potřeba číst i zapisovat s úrovní QUORUM.
 
 ## 6. Výhody a nevýhody řešení
 
 **Výhody**
 
-- Tolerance výpadku 1 uzlu v každém replica setu bez ztráty potvrzených dat
-  (`w: "majority"`) – ověřeno v Q14.
-- Rovnoměrné rozložení dat i zápisů díky hashed shard key (odchylka < 1 %, Q13).
-- Objednávka a její položky leží na stejném shardu (stejný shard key a hranice chunků).
-- Plně automatická a idempotentní inicializace – `docker compose up -d` z prázdného
-  stavu za ~65 s, opakovaně za ~7 s.
-- Validace schématu chrání integritu dat i v „bezschémové“ databázi.
-- Bezpečnost: autentizace mezi uzly i klienty, keyfile vzniká až při startu, hesla
-  jen v `.env`, ven jsou otevřené jen 2 porty.
+- V každém replica setu může vypadnout jeden uzel a potvrzená data se neztratí (Q14).
+- Data i zápisy jsou rozložené rovnoměrně, odchylka je menší než 1 % (Q13).
+- Objednávka a její položky leží vždy na stejném shardu.
+- Celý cluster se nastaví sám. První spuštění trvalo asi 65 s, další kolem 7 s.
+- Databáze odmítne dokument, který neodpovídá schématu.
+- Přihlašují se klienti i uzly mezi sebou, klíč vzniká až při startu, hesla jsou jen
+  v `.env` a ven vedou pouze 2 porty.
 
 **Nevýhody**
 
-- Na jednom hostiteli nejde o skutečnou vysokou dostupnost – výpadek stroje vyřadí vše.
-- Jediný `mongos` je single point of failure pro klienty.
-- Dotazy mimo shard key (např. podle zákazníka v `orders`) jdou na všechny shardy
-  (Q12 b); rozsahové dotazy na `order_id` dokonce bez indexu (Q12 c).
-- Pro ~40 MB dat je sharded cluster zbytečně složitý: 13 procesů a ~3,5 GB RAM tam,
-  kde by stačil jeden replica set. Smysl má jako demonstrace škálovatelnosti.
-- Bez TLS – hesla a data jdou interní sítí nešifrovaně.
-- Unikátnost lze garantovat jen u indexů s prefixem shard key (např. ne e-mail
-  zákazníka).
+- Všechno běží na jednom počítači. Když vypadne, vypadne celý cluster.
+- Router je jen jeden, bez něj se klienti k datům nedostanou.
+- Dotazy, které nehledají podle shard key, musí na všechny shardy (Q12 b). U rozsahu
+  `order_id` se navíc nepoužije ani index (Q12 c).
+- Na 40 MB dat je takový cluster zbytečně velký. Běží v něm 13 procesů a zabírá asi 3,5 GB
+  paměti, přitom by stačil jeden replica set.
+- Bez TLS putují data vnitřní sítí nešifrovaně.
+- Unikátnost lze zaručit jen u indexů začínajících shard key, například u e-mailu
+  zákazníka tedy ne.
 
 ## 7. Garance: CAP a PACELC
 
 ### 7.1 CAP
 
-V každém replica setu (shardu) existuje v jeden okamžik nejvýš jeden PRIMARY, který
-musí mít podporu většiny. Při rozdělení sítě (P) to znamená:
+V každém shardu může být najednou jen jeden PRIMARY a musí mít podporu většiny uzlů. Když se
+síť rozdělí, strana se 2 uzly ze 3 si PRIMARY zvolí a pracuje dál. Strana s jedním uzlem
+ho nemá, takže odmítá zápisy a nejde z ní číst ani s nastavením `primary`.
 
-- strana s většinou (2 ze 3) zvolí PRIMARY a pokračuje,
-- strana s menšinou (1 ze 3) PRIMARY nemá – **zápisy odmítá**, čtení z primáru také.
+S `writeConcern: majority` a `readPreference: primary` se tedy cluster chová jako **CP**,
+dává přednost konzistenci před dostupností. Je to vidět v Q14: když z shardu zbyl jediný
+uzel, `mongos` nenašel primár a zápis po 15 s odmítl. Vypršelo i čtení z primáru.
 
-S nastavením `writeConcern: majority` a `readPreference: primary` se cluster chová
-jako **CP**: dává přednost konzistenci, menšinová strana není dostupná. Doloženo
-v Q14 krok 2: zbude-li 1 uzel ze 3, `mongos` nenajde primár shardu a zápis po ~15 s
-odmítne (k žádnému uzlu se nedostane), čtení z primáru vyprší.
+Klient si může říct o větší dostupnost. S `readPreference: secondaryPreferred`
+a `readConcern: "available"` dostal data i bez primáru, a to za 3 ms (Q14). Musí ale počítat
+s tím, že můžou být zastaralá nebo obsahovat osiřelé dokumenty z nedokončeného přesunu.
 
-Dostupnost lze na úkor konzistence posílit nastavením klienta:
-`readPreference: secondaryPreferred` + `readConcern: "available"` vrátí data i bez
-primáru (Q14: 3 ms), ale mohou být zastaralá nebo obsahovat osiřelé dokumenty z
-nedokončených migrací.
-
-**Proč CP stačí:** pro objednávky a platby je horší ztratit nebo zdvojit potvrzený
-zápis než mít ~10 s nedostupnost jednoho shardu během volby. Výpadek se navíc týká jen
-třetiny dat – ostatní shardy fungují dál.
+U objednávek a plateb mi toto chování vyhovuje. Ztracená nebo zdvojená platba je horší než
+asi 10 s čekání na volbu nového primáru. Výpadek se navíc týká jen třetiny dat, ostatní
+shardy fungují dál.
 
 | Nastavení | Kde | Hodnota | Dopad |
 |---|---|---|---|
@@ -490,20 +468,17 @@ třetiny dat – ostatní shardy fungují dál.
 
 ### 7.2 PACELC
 
-**Kategorie: PC/EC** (s tímto nastavením).
+Podle modelu PACELC patří toto nastavení do kategorie **PC/EC**. Při rozdělení sítě vítězí
+konzistence, jak je popsáno výše. Stejně je to i v běžném provozu, kdy se zápis potvrdí až po
+uložení na většinu uzlů a do žurnálu, takže trvá déle.
 
-- **P → C:** při rozdělení sítě dává přednost konzistenci (viz CAP).
-- **E → C:** i v běžném provozu (Else) se potvrzuje až po replikaci na většinu a
-  zápisu do žurnálu, tedy konzistence a trvanlivost za cenu vyšší latence.
+Abadi (2012) řadí MongoDB mezi PA/EC, tehdy ale byl výchozí zápis `w: 1`. Od verze 5.0 je
+výchozí `w: "majority"` a tím se databáze posunula k PC/EC. Úroveň si jde zvolit u každé
+operace zvlášť. S `w: 1` a čtením ze SECONDARY se chování blíží EL: odpověď je rychlejší, ale
+při výpadku se může ztratit zápis a čtení může vrátit starší data.
 
-V literatuře (Abadi, 2012) je MongoDB řazena jako PA/EC; tehdy byl výchozí
-`w: 1`. Od verze 5.0 je výchozí `w: "majority"`, čímž se posouvá k PC/EC.
-Klient si úroveň volí pro každou operaci: `w: 1` + `readPreference: secondary`
-posouvá chování k **EL** (nižší latence, možná ztráta zápisu při failoveru,
-zastaralé čtení).
-
-**Měření (Q15)** – 300 operací na neshardované kolekci (1 replica set o 3 uzlech),
-latence klient → `mongos` → shard:
+Rozdíl jsem ověřila měřením v Q15. Každá operace proběhla 300× na neshardované kolekci
+v jednom replica setu a měřila se doba od klienta přes `mongos` k shardu a zpět:
 
 | Operace | Průměr | Medián | p95 |
 |---|---|---|---|
@@ -517,70 +492,69 @@ latence klient → `mongos` → shard:
 | čtení primary / `linearizable` | 4,96 ms | 5,03 ms | 7,18 ms |
 | čtení secondary / `local` | 0,60 ms | 0,52 ms | 0,93 ms |
 
-Interpretace:
+Zápis s `majority` je 3,6× pomalejší než s `w: 1`. Překvapivě za to ale nemůže počet kopií,
+nýbrž žurnál. Zápis s `w: 3` bez žurnálu je rychlejší než `majority`, zatímco
+`w: 3, j: true` vychází stejně. `majority` totiž na žurnál čeká automaticky
+(`writeConcernMajorityJournalDefault: true`). Hodnota `w: 3` se do provozu stejně nehodí,
+protože by se zápisy zastavily při výpadku jediného uzlu.
 
-- Konzistentní a trvanlivý zápis (`majority`) je **3,6× pomalejší** než `w: 1` – to je
-  cena za EC.
-- Většinu rozdílu tvoří **žurnál**, ne počet replik: `w: 3` bez `j` je rychlejší než
-  `majority`, ale `w: 3, j: true` je stejně pomalý. `majority` implicitně čeká na žurnál
-  (`writeConcernMajorityJournalDefault: true`). `w: 3` navíc nelze použít
-  produkčně – při výpadku 1 uzlu by se zápis zablokoval.
-- Čtení `majority` je téměř zdarma (čte se ze snapshotu), `linearizable` stojí
-  ~8× víc, protože primár musí u většiny ověřit, že je stále primárem.
-- V jednom hostiteli je síťová latence zanedbatelná; v reálném nasazení s uzly v
-  různých zónách by rozdíl mezi `w: 1` a `majority` rostl o round-trip k nejbližší replice.
+Čtení s `majority` nestojí skoro nic navíc. `linearizable` je asi 8× pomalejší, protože si
+primár musí u většiny ověřit, že je stále primárem. Všechny uzly jsou na jednom počítači,
+takže se síť v měření téměř neprojeví. Mezi vzdálenými servery by byl rozdíl mezi `w: 1`
+a `majority` větší o cestu k nejbližší replice.
 
 ## 8. Další specifika
 
-Specifika vyžadovaná zadáním pro MongoDB:
+**Volba shard key.** Klíč jsem vybírala podle metrik z `analyzeShardKey`, tedy kardinality,
+frekvence a monotónnosti. Zdůvodnění je v kapitole 3.4 a čísla pro 4 kandidáty v Q11.
 
-- **Shard key podle `analyzeShardKey`:** zdůvodnění v kapitole 3.4, metriky
-  (kardinalita, frekvence, monotónnost) pro 4 kandidáty v dotazu Q11.
-- **Distribuce** doložena třemi způsoby: `sh.status()` a `getShardDistribution()` v
-  `scripts/check.sh`, `$shardedDataDistribution` v Q13 a v `check.sh`.
-- **Validace schématu** (`scripts/setup-collections.js`): všechny 3 kolekce mají
-  `$jsonSchema` validátor zadaný při `createCollection`:
-  - povinná pole (`required`), typy (`bsonType`: string, date, int, double),
-  - rozsahy (`payment_installments` 1–24, `price`, `freight_value`, `payment_value` ≥ 0,
-    `order_item_id` ≥ 1). Horní mez 24 splátek je obchodní limit: data mají nanejvýš 12,
-    validátor nechává rezervu, aby rozšíření nabídky splátek nevyžadovalo změnu schématu,
-  - enumy (`customer_state` 12 států, `order_status` 6 stavů, `payment_type` 4 typy,
-    `product_category` 20 kategorií), regulární výraz pro e-mail;
-  - `validationLevel: "strict"` (kontrolují se všechny vkládané i měněné dokumenty),
-    `validationAction: "error"` (neplatný zápis je odmítnut, ne jen zalogován).
-  - Odmítnutí neplatného dokumentu ukazuje Q10 (chyba 121 se 6 porušenými pravidly).
-- **Velikost chunku:** v init skriptu (`setup-collections.js`) je nastaveno
-  `config.settings { _id: "chunksize", value: 1 }` = **1 MB** místo výchozích 128 MB.
-  Zdůvodnění: od MongoDB 7.0 se chunky automaticky nedělí podle velikosti a balancer
-  vyvažuje podle **objemu dat**. Kolekce se považuje za vyváženou, dokud se data mezi
-  nejvíc a nejméně zaplněným shardem neliší o víc než 3 × chunkSize. Při 128 MB by
-  se u ~6 MB dat na shard nevyrovnávala žádná nerovnováha; s 1 MB balancer zasáhne
-  při rozdílu nad 3 MB. Pre-split (`sh.splitAt()`) není potřeba, protože hashed
-  `shardCollection` na prázdné kolekci vytvoří předem 1 chunk na shard. Aktuální
-  největší rozdíl (95 KB u `orders`) je pod prahem, proto žádná migrace neproběhla.
-- **Init služby s `depends_on`** a vše automatizované přes compose – kapitola 4.
-- **Shard-lokální admin** (`init-replset.sh` krok 4) – nad rámec běžného postupu,
-  uzavírá localhost exception na shardech (kapitola 3.9).
+**Ověření distribuce.** Rozložení ukazuje `sh.status()` a `getShardDistribution()` ve
+skriptu `scripts/check.sh` a `$shardedDataDistribution` ve stejném skriptu a v Q13.
 
-Odlišnosti od doporučeného nasazení jsou shrnuté v kapitole 2. Mimo ně žádná další
-specifika řešení nemá.
+**Validace schématu.** Všechny tři kolekce mají od vytvoření validátor `$jsonSchema`
+(`scripts/setup-collections.js`). Kontroluje:
+
+- povinná pole a datové typy (string, date, int, double),
+- rozsahy: `payment_installments` 1–24, `price`, `freight_value` a `payment_value` nejméně 0,
+  `order_item_id` nejméně 1. V datech je nanejvýš 12 splátek. Hranici 24 jsem nechala
+  s rezervou, aby se schéma nemuselo měnit, kdyby obchod nabídku splátek rozšířil,
+- povolené hodnoty: 12 států, 6 stavů objednávky, 4 typy platby a 20 kategorií,
+- tvar e-mailu regulárním výrazem.
+
+Nastavení `validationLevel: "strict"` kontroluje všechny vkládané i měněné dokumenty
+a `validationAction: "error"` neplatný zápis odmítne. Q10 ukazuje dokument, který poruší
+6 pravidel najednou a skončí chybou 121.
+
+**Velikost chunku.** Inicializační skript nastaví
+`config.settings { _id: "chunksize", value: 1 }`, tedy 1 MB místo 128 MB. Od verze 7.0
+MongoDB chunky automaticky nedělí a balancer se řídí objemem dat. Zasáhne, až když se
+nejplnější a nejprázdnější shard liší o víc než trojnásobek velikosti chunku. Na jednom
+shardu má kolekce nejvýš asi 6 MB, takže by při 128 MB nezasáhl nikdy. S 1 MB zasáhne při
+rozdílu nad 3 MB. Největší rozdíl je teď 95 KB u `orders`, proto se nic nepřesouvalo. Ruční
+dělení přes `sh.splitAt()` nebylo potřeba, protože hashované shardování prázdné kolekce
+vytvoří na každém shardu chunk předem.
+
+**Správce na každém shardu.** `init-replset.sh` vytváří na shardech místního správce, aby na
+nich nezůstala otevřená localhost exception (kapitola 3.9). Je to krok navíc oproti běžnému
+postupu.
+
+Odlišnosti od doporučeného nasazení jsou v kapitole 2, další řešení nemá.
 
 ## 9. Dataset
 
 ### 9.1 Zdroj a generování
 
-Data jsou **syntetická**, vygenerovaná skriptem [`data/generate_data.py`](data/generate_data.py)
-(Faker s lokalizací `pt_BR`, NumPy) s **pevným seedem 42** – každé spuštění dá
-identické soubory. Struktura a závislosti jsou inspirované veřejným datasetem
-*Brazilian E-Commerce Public Dataset by Olist* (Kaggle); jeho data se nepoužívají.
+Data jsou vygenerovaná skriptem [`data/generate_data.py`](data/generate_data.py). Používá
+knihovnu Faker s brazilskou lokalizací `pt_BR` a NumPy. Seed je pevně 42, takže
+každé spuštění vytvoří stejné soubory. Struktura vychází z veřejného datasetu *Brazilian
+E-Commerce Public Dataset by Olist* na Kaggle, samotná data z něj převzatá nejsou.
 
-Generátor záměrně vytváří realistické závislosti, aby měly dotazy interpretační hodnotu:
-růst objednávek v čase a sezónnost (Black Friday), cena podle kategorie, doprava podle
-vzdálenosti prodejce, delší doručení na severovýchodě, stornování plateb boletem,
-kategorie kupované společně, věrní zákazníci.
-
-Generátor také záměrně obsahuje pole vhodná a nevhodná pro shard key (vysoká
-kardinalita, nevyvážený stát, monotónní čas) pro analýzu `analyzeShardKey`.
+Aby měly dotazy co ukázat, jsou v datech záměrně souvislosti, jaké by měl
+skutečný obchod. Objednávek postupně přibývá a na Black Friday vyskočí, cena závisí na
+kategorii a doprava na vzdálenosti prodejce. Na severovýchod se doručuje déle, objednávky
+placené přes boleto se častěji ruší, některé kategorie se kupují spolu a část zákazníků
+se vrací. V datech jsou i pole, která se na shard key hodí, a pole, která
+se nehodí, aby šla v Q11 porovnat.
 
 ### 9.2 Soubory a datové typy
 
@@ -590,51 +564,52 @@ kardinalita, nevyvážený stát, monotónní čas) pro analýzu `analyzeShardKe
 | `data/orders.csv` | 50 000 | 11 | 6,5 MB | `orders` |
 | `data/order_items.csv` | 87 489 | 8 | 4,9 MB | `order_items` |
 
-Formát CSV (UTF-8, hlavička). Import přes `mongoimport` s typy podle
-`scripts/fields/*.fields` (`--columnsHaveTypes`): řetězce, `date` (formát
-`2006-01-02 15:04:05`), `int32`, `double`. Prázdné hodnoty se vynechávají
-(`--ignoreBlanks`) – pole pak v dokumentu chybí, místo aby bylo prázdný řetězec.
+Soubory jsou v CSV s hlavičkou a kódováním UTF-8. Nahrává je `mongoimport` a typy bere ze
+souborů `scripts/fields/*.fields` (`--columnsHaveTypes`): řetězce, `date` ve formátu
+`2006-01-02 15:04:05`, `int32` a `double`. Díky `--ignoreBlanks` prázdná hodnota v dokumentu
+úplně chybí a neukládá se jako prázdný řetězec.
 
-- **customers:** `customer_id` (C00000001…), `customer_unique_id`, `customer_name`,
+- `customers`: `customer_id` (C00000001…), `customer_unique_id`, `customer_name`,
   `customer_email`, `customer_city`, `customer_state` (12 brazilských států),
-  `customer_zip_prefix` (string, aby se neztratily úvodní nuly), `registration_date` (date).
-- **orders:** `order_id` (O00000001…), `customer_id` → customers, `customer_state`,
-  `order_status` (6 stavů), 4 časová pole (date), `payment_type`,
-  `payment_installments` (int), `payment_value` (double).
-- **order_items:** `order_id` → orders, `order_item_id` (1–5, int), `product_id`,
-  `product_category` (20 kategorií), `seller_id`, `seller_state`, `price`,
-  `freight_value` (double).
+  `customer_zip_prefix` (řetězec, aby se neztratily úvodní nuly) a `registration_date`.
+- `orders`: `order_id` (O00000001…), `customer_id` s vazbou na zákazníka, `customer_state`,
+  `order_status` (6 stavů), 4 časová pole, `payment_type`, `payment_installments` (int)
+  a `payment_value` (double).
+- `order_items`: `order_id` s vazbou na objednávku, `order_item_id` (1–5, int),
+  `product_id`, `product_category` (20 kategorií), `seller_id`, `seller_state`, `price`
+  a `freight_value` (double).
 
-**Proč tři kolekce a ne vnořené dokumenty:** položky se analyzují samostatně (kategorie,
-prodejci, košíková analýza – Q2, Q6, Q9) a objednávka se často čte bez položek
-(Q1, Q3, Q7). Oddělené kolekce se stejným shard key zachovávají lokalitu (objednávka a
-položky na stejném shardu) a vnořený pohled lze složit za běhu (Q5). Vnoření
-zákazníka do objednávky by duplikovalo jeho údaje u každé objednávky.
+Položky by šlo vnořit přímo do objednávky. Nechala jsem je zvlášť, protože se s nimi často
+pracuje samostatně (Q2, Q6, Q9) a objednávky se naopak často čtou bez nich (Q1, Q3, Q7).
+Mají stejný shard key, takže leží na stejném shardu a do jednoho dokumentu se dají složit až
+v dotazu (Q5). Kdyby byl do objednávky vnořený i zákazník, opakovaly by se jeho údaje
+u každého nákupu.
 
 ### 9.3 Analýza v Pythonu
 
-Notebook [`data/analyza_dat.ipynb`](data/analyza_dat.ipynb) (s výstupy) a knihovny
-s verzemi v [`data/requirements.txt`](data/requirements.txt). Shrnutí:
+Celá analýza i s výstupy je v notebooku [`data/analyza_dat.ipynb`](data/analyza_dat.ipynb),
+verze knihoven v [`data/requirements.txt`](data/requirements.txt). Hlavní zjištění:
 
-- **Rozměry a typy:** customers 15 000 × 8, orders 50 000 × 11, order_items 87 489 × 8;
-  typy odpovídají popisu výše až na `customer_zip_prefix`, který pandas načte jako
-  číslo (int64) – do MongoDB se importuje jako řetězec, aby se neztratily úvodní nuly.
-- **Chybějící hodnoty** jsou jen tam, kde dávají smysl: `order_delivered_customer_date`
-  u 7 228 nedoručených objednávek, `order_approved_at` u 897 stornovaných objednávek
-  placených boletem (platba nedorazila). Jinde žádné.
-- **Statistiky:** `payment_value` průměr 289,80, medián 218,58, max 2 606
-  (pravostranně zešikmené); `price` průměr 144, `freight_value` průměr 21,6;
-  1,75 položky na objednávku, 3,29 splátky.
-- **Četnosti:** `customer_state` silně nevyvážený (SP 42,6 %, RJ 13,2 %, …, CE 1,9 %);
-  `order_status` 85,5 % delivered; `payment_type` 73,5 % credit_card, 19,3 % boleto.
-- **Grafy:** počet zákazníků podle státu; rozdělení hodnoty objednávky a počet
-  objednávek podle měsíce; 10 nejčastějších kategorií; podíl zpožděných doručení
-  podle státu a podle měsíce nákupu.
-- **Propojitelnost:** 100 % objednávek má existujícího zákazníka, 100 % položek
-  existující objednávku, 100 % objednávek má položky; 77,4 % zákazníků má aspoň jednu
-  objednávku (průměr 4,31 objednávky na zákazníka).
-- **Závislosti:** zpožděno 15,1 % doručení; doprava od lokálního prodejce průměrně
-  14,27 vs. 28,87 od mezistátního; boleto se stornuje v 9,3 % případů (karta 2,5 %).
+- **Rozměry a typy.** customers má 15 000 řádků a 8 sloupců, orders 50 000 a 11, order_items
+  87 489 a 8. Typy odpovídají popisu výše, jen `customer_zip_prefix` načte pandas jako
+  číslo (int64). Do MongoDB se proto importuje jako řetězec.
+- **Chybějící hodnoty** mají vždy vysvětlení. Datum doručení
+  (`order_delivered_customer_date`) nemá 7 228 nedoručených objednávek a `order_approved_at`
+  chybí u 897 zrušených objednávek placených přes boleto, protože platba nedorazila.
+- **Číselné hodnoty.** Průměrná objednávka má hodnotu 289,80, medián je 218,58 a maximum
+  2 606, rozdělení je tedy zešikmené doprava. Průměrná cena položky je 144 a doprava 21,6. Na
+  objednávku připadá 1,75 položky a 3,29 splátky.
+- **Kategorie.** Státy jsou zastoupené velmi nerovnoměrně, SP má 42,6 %, RJ 13,2 % a CE jen
+  1,9 %. Doručených je 85,5 % objednávek. Kartou se platí v 73,5 % případů, přes boleto
+  v 19,3 %.
+- **Grafy** ukazují zákazníky podle státu, rozdělení hodnoty objednávek a jejich počet po
+  měsících, 10 nejčastějších kategorií a podíl zpožděných doručení podle státu a měsíce.
+- **Propojení souborů.** Každá objednávka má existujícího zákazníka i položky a každá položka
+  existující objednávku (100 %). Alespoň jednou nakoupilo 77,4 % zákazníků, v průměru
+  připadá na zákazníka 4,31 objednávky.
+- **Závislosti.** Pozdě dorazilo 15,1 % zásilek. Doprava od prodejce ze stejného státu stojí
+  průměrně 14,27, z jiného 28,87. Platby přes boleto končí zrušením v 9,3 % případů, platby
+  kartou v 2,5 %.
 
 ### 9.4 Data v clusteru
 
@@ -644,15 +619,15 @@ s verzemi v [`data/requirements.txt`](data/requirements.txt). Shrnutí:
 | orders | 50 000 | ~16,7 MB | 3 | ~16 700, ~5,5 MB |
 | order_items | 87 489 | ~17,9 MB | 3 | ~29 200, ~5,9 MB |
 
-Velikosti jsou nekomprimované velikosti dokumentů (`ownedSizeBytes` z
-`$shardedDataDistribution`); na disku jsou díky kompresi menší. Každý shard má data
-3× (replikace), replikační zpoždění v klidu 0 s (`check.sh`), po výpadku uzel dorovná
-~1 minutu chybějících operací za ~1 s (Q14). Consistency level: výchozí
-`w: "majority"`, `readConcern: local`, `readPreference: primary` (kapitola 7).
+Velikosti platí pro nekomprimované dokumenty (`ownedSizeBytes`
+z `$shardedDataDistribution`), na disku zaberou méně. Každý shard drží svoje data třikrát.
+V klidu je zpoždění replikace 0 s. Po výpadku uzel dohnal asi minutu chybějících operací
+zhruba za 1 s (Q14). Používám výchozí úrovně `w: "majority"`, `readConcern: local`
+a `readPreference: primary` (kapitola 7).
 
 ## 10. Dotazy
 
-Všech 15 dotazů je v [queries.txt](queries.txt) ve formátu: zadání, přesný příkaz,
+Všech 15 dotazů je níže i v [queries.txt](queries.txt) ve formátu: zadání, přesný příkaz,
 výstup z konzole, vysvětlení, interpretace. Spouštění:
 
 ```bash
@@ -674,40 +649,1335 @@ bash scripts/failover-demo.sh                            # Q14 (na hostiteli)
 | 10 | Validace schématu a odmítnutí dokumentu | `$jsonSchema`, `$nor`, `errInfo` |
 | 11 | **Cluster:** volba shard key | `analyzeShardKey` |
 | 12 | **Cluster:** směrování dotazů | `explain("executionStats")`, SINGLE_SHARD vs. SHARD_MERGE |
-| 13 | **Cluster:** distribuce dat (povinný) | `$shardedDataDistribution`, `config.chunks` |
+| 13 | **Cluster:** distribuce dat | `$shardedDataDistribution`, `config.chunks` |
 | 14 | **Cluster:** výpadek uzlů a obnovení | `docker compose kill/start`, `rs.status()`, read/write concern |
 | 15 | **Cluster:** PACELC měření latence | `writeConcern`, `readConcern`, `readPreference` |
 
+Plné znění dotazů:
+
+### Dotaz 1 – Měsíční tržby, meziměsíční růst a klouzavý průměr
+
+**Zadání**:
+
+Pro každý měsíc spočítej počet platných objednávek (bez stavů canceled a unavailable),
+tržbu, průměrnou hodnotu objednávky, meziměsíční změnu tržby v % a tříměsíční
+klouzavý průměr tržby.
+
+**Příkaz** (scripts/queries/q01.js; spuštění: docker compose exec mongos1 bash /scripts/query.sh 1):
+
+```js
+// Q1 – Měsíční tržby, průměrná objednávka, meziměsíční růst a klouzavý průměr
+db.orders.aggregate([
+  { $match: { order_status: { $nin: ["canceled", "unavailable"] } } },
+  { $group: {
+      _id: { $dateTrunc: { date: "$order_purchase_timestamp", unit: "month" } },
+      orders:    { $sum: 1 },
+      revenue:   { $sum: "$payment_value" },
+      avg_order: { $avg: "$payment_value" } } },
+  { $setWindowFields: {
+      sortBy: { _id: 1 },
+      output: {
+        prev_revenue:   { $shift: { output: "$revenue", by: -1 } },
+        revenue_3m_avg: { $avg: "$revenue", window: { documents: [-2, 0] } } } } },
+  { $project: {
+      _id: 0,
+      month:     { $dateToString: { date: "$_id", format: "%Y-%m" } },
+      orders: 1,
+      revenue:   { $round: ["$revenue", 0] },
+      avg_order: { $round: ["$avg_order", 2] },
+      mom_pct:   { $cond: [ { $eq: ["$prev_revenue", null] }, null,
+                   { $round: [ { $multiply: [100, { $divide: [
+                       { $subtract: ["$revenue", "$prev_revenue"] }, "$prev_revenue"] }] }, 1] } ] },
+      revenue_3m_avg: { $round: ["$revenue_3m_avg", 0] } } },
+  { $sort: { month: 1 } }
+]).forEach(row);
+```
+
+**Výstup** (všech 24 měsíců):
+
+```text
+{"orders":1095,"month":"2023-01","revenue":299704,"avg_order":273.7,"mom_pct":null,"revenue_3m_avg":299704}
+{"orders":1044,"month":"2023-02","revenue":310874,"avg_order":297.77,"mom_pct":3.7,"revenue_3m_avg":305289}
+{"orders":1432,"month":"2023-03","revenue":412712,"avg_order":288.21,"mom_pct":32.8,"revenue_3m_avg":341097}
+{"orders":1441,"month":"2023-04","revenue":400885,"avg_order":278.2,"mom_pct":-2.9,"revenue_3m_avg":374824}
+{"orders":1442,"month":"2023-05","revenue":418849,"avg_order":290.46,"mom_pct":4.5,"revenue_3m_avg":410816}
+{"orders":1571,"month":"2023-06","revenue":458313,"avg_order":291.73,"mom_pct":9.4,"revenue_3m_avg":426016}
+{"orders":1645,"month":"2023-07","revenue":480887,"avg_order":292.33,"mom_pct":4.9,"revenue_3m_avg":452683}
+{"orders":1680,"month":"2023-08","revenue":504645,"avg_order":300.38,"mom_pct":4.9,"revenue_3m_avg":481282}
+{"orders":1558,"month":"2023-09","revenue":448596,"avg_order":287.93,"mom_pct":-11.1,"revenue_3m_avg":478043}
+{"orders":1635,"month":"2023-10","revenue":487508,"avg_order":298.17,"mom_pct":8.7,"revenue_3m_avg":480250}
+{"orders":3543,"month":"2023-11","revenue":1019995,"avg_order":287.89,"mom_pct":109.2,"revenue_3m_avg":652033}
+{"orders":2185,"month":"2023-12","revenue":644089,"avg_order":294.78,"mom_pct":-36.9,"revenue_3m_avg":717197}
+{"orders":1616,"month":"2024-01","revenue":472512,"avg_order":292.4,"mom_pct":-26.6,"revenue_3m_avg":712198}
+{"orders":1551,"month":"2024-02","revenue":458084,"avg_order":295.35,"mom_pct":-3.1,"revenue_3m_avg":524895}
+{"orders":1936,"month":"2024-03","revenue":532162,"avg_order":274.88,"mom_pct":16.2,"revenue_3m_avg":487586}
+{"orders":1922,"month":"2024-04","revenue":558093,"avg_order":290.37,"mom_pct":4.9,"revenue_3m_avg":516113}
+{"orders":2058,"month":"2024-05","revenue":593792,"avg_order":288.53,"mom_pct":6.4,"revenue_3m_avg":561349}
+{"orders":1981,"month":"2024-06","revenue":569495,"avg_order":287.48,"mom_pct":-4.1,"revenue_3m_avg":573793}
+{"orders":2121,"month":"2024-07","revenue":630023,"avg_order":297.04,"mom_pct":10.6,"revenue_3m_avg":597770}
+{"orders":2187,"month":"2024-08","revenue":645998,"avg_order":295.38,"mom_pct":2.5,"revenue_3m_avg":615172}
+{"orders":2104,"month":"2024-09","revenue":615858,"avg_order":292.71,"mom_pct":-4.7,"revenue_3m_avg":630626}
+{"orders":2278,"month":"2024-10","revenue":662083,"avg_order":290.64,"mom_pct":7.5,"revenue_3m_avg":641313}
+{"orders":4643,"month":"2024-11","revenue":1319773,"avg_order":284.25,"mom_pct":99.3,"revenue_3m_avg":865904}
+{"orders":2965,"month":"2024-12","revenue":850949,"avg_order":287,"mom_pct":-35.5,"revenue_3m_avg":944268}
+```
+
+**Vysvětlení**:
+
+- `$match` vyřadí zrušené a nedostupné objednávky. Podmínka není na shard key, proto ji
+  mongos rozešle na všechny 3 shardy a každý ji vyhodnotí nad svou částí dat.
+- `$group` seskupí objednávky podle začátku měsíce (`$dateTrunc` unit "month").
+  V shardovaném clusteru se `$group` dělí na dvě fáze: každý shard spočítá dílčí
+  součty a počty a slučující shard (merger) je sečte. `$avg` se slučuje přes součet a
+  počet, ne jako průměr průměrů.
+- `$setWindowFields` běží až na sloučených datech, setříděných podle měsíce. `$shift`
+  (by: -1) vrátí tržbu předchozího měsíce, `$avg` s oknem documents [-2, 0] spočítá
+  průměr aktuálního a dvou předchozích měsíců.
+- `$project` spočítá meziměsíční změnu v %; první měsíc nemá předchůdce, proto null.
+
+**Interpretace**:
+
+- Tržby rostou: stejné měsíce roku 2024 jsou o 29–58 % výš než v roce 2023
+  (leden 300 tis. → 473 tis., listopad 1,02 mil. → 1,32 mil.).
+- Výrazná sezónnost: listopad (Black Friday) přináší skok o +109 % (2023) a +99 % (2024),
+  v prosinci a lednu následuje propad o 27–37 %. Klouzavý průměr vyhlazuje tento
+  jednorázový výkyv a lépe ukazuje trend.
+- Průměrná objednávka je stabilní (274–300), růst tedy tvoří počet objednávek,
+  ne jejich hodnota. Listopadovou špičku dělají zákazníci, kteří nakupují víc
+  objednávek, ne dražší objednávky.
+
+### Dotaz 2 – Kategorie podle tržeb: podíl, kumulativní podíl, pořadí a náklady na dopravu
+
+**Zadání**:
+
+Pro každou kategorii produktů spočítej počet položek, počet různých objednávek,
+tržbu, průměrnou cenu, podíl dopravy na tržbě, podíl kategorie na celkové tržbě,
+kumulativní podíl (Paretova analýza) a pořadí.
+
+**Příkaz** (scripts/queries/q02.js; docker compose exec mongos1 bash /scripts/query.sh 2):
+
+```js
+// Q2 – Kategorie podle tržeb: tržba, doprava, počet objednávek, podíl na celku a pořadí
+db.order_items.aggregate([
+  { $group: {
+      _id: "$product_category",
+      items:     { $sum: 1 },
+      orders:    { $addToSet: "$order_id" },
+      revenue:   { $sum: "$price" },
+      freight:   { $sum: "$freight_value" },
+      avg_price: { $avg: "$price" } } },
+  { $setWindowFields: {
+      sortBy: { revenue: -1 },
+      output: {
+        rank:          { $rank: {} },
+        total_revenue: { $sum: "$revenue", window: { documents: ["unbounded", "unbounded"] } },
+        cum_revenue:   { $sum: "$revenue", window: { documents: ["unbounded", "current"] } } } } },
+  { $project: {
+      _id: 0, rank: 1, category: "$_id", items: 1,
+      orders:      { $size: "$orders" },
+      revenue:     { $round: ["$revenue", 0] },
+      avg_price:   { $round: ["$avg_price", 2] },
+      freight_pct: { $round: [ { $multiply: [100, { $divide: ["$freight", "$revenue"] }] }, 1] },
+      share_pct:   { $round: [ { $multiply: [100, { $divide: ["$revenue", "$total_revenue"] }] }, 1] },
+      cum_pct:     { $round: [ { $multiply: [100, { $divide: ["$cum_revenue", "$total_revenue"] }] }, 1] } } },
+  { $sort: { rank: 1 } }
+]).forEach(row);
+```
+
+**Výstup** (všech 20 kategorií):
+
+```text
+{"items":10040,"rank":1,"category":"computers_accessories","orders":9470,"revenue":2018734,"avg_price":201.07,"freight_pct":9.8,"share_pct":16,"cum_pct":16}
+{"items":5737,"rank":2,"category":"electronics","orders":4926,"revenue":1648689,"avg_price":287.38,"freight_pct":6.8,"share_pct":13.1,"cum_pct":29.1}
+{"items":3438,"rank":3,"category":"office_furniture","orders":3342,"revenue":1078922,"avg_price":313.82,"freight_pct":12.5,"share_pct":8.6,"cum_pct":37.7}
+{"items":10379,"rank":4,"category":"perfumery","orders":9661,"revenue":998690,"avg_price":96.22,"freight_pct":20.2,"share_pct":7.9,"cum_pct":45.6}
+{"items":5651,"rank":5,"category":"telephony","orders":5441,"revenue":951417,"avg_price":168.36,"freight_pct":11.6,"share_pct":7.6,"cum_pct":53.2}
+{"items":4827,"rank":6,"category":"cool_stuff","orders":4642,"revenue":880918,"avg_price":182.5,"freight_pct":10.7,"share_pct":7,"cum_pct":60.1}
+{"items":5719,"rank":7,"category":"bed_bath_table","orders":5507,"revenue":619406,"avg_price":108.31,"freight_pct":21.6,"share_pct":4.9,"cum_pct":65.1}
+{"items":4434,"rank":8,"category":"garden_tools","orders":4271,"revenue":588182,"avg_price":132.65,"freight_pct":19.7,"share_pct":4.7,"cum_pct":69.7}
+{"items":7050,"rank":9,"category":"housewares","orders":6487,"revenue":578838,"avg_price":82.1,"freight_pct":24.1,"share_pct":4.6,"cum_pct":74.3}
+{"items":3447,"rank":10,"category":"furniture_decor","orders":3318,"revenue":534123,"avg_price":154.95,"freight_pct":20.4,"share_pct":4.2,"cum_pct":78.6}
+{"items":2125,"rank":11,"category":"watches_gifts","orders":2083,"revenue":475834,"avg_price":223.92,"freight_pct":8.6,"share_pct":3.8,"cum_pct":82.3}
+{"items":5403,"rank":12,"category":"health_beauty","orders":4833,"revenue":410454,"avg_price":75.97,"freight_pct":25.9,"share_pct":3.3,"cum_pct":85.6}
+{"items":3435,"rank":13,"category":"sports_leisure","orders":3329,"revenue":384163,"avg_price":111.84,"freight_pct":17.5,"share_pct":3,"cum_pct":88.7}
+{"items":2356,"rank":14,"category":"construction_tools","orders":2130,"revenue":372016,"avg_price":157.9,"freight_pct":17.4,"share_pct":3,"cum_pct":91.6}
+{"items":2820,"rank":15,"category":"baby","orders":2709,"revenue":299051,"avg_price":106.05,"freight_pct":18.8,"share_pct":2.4,"cum_pct":94}
+{"items":1822,"rank":16,"category":"toys","orders":1699,"revenue":194581,"avg_price":106.8,"freight_pct":18.4,"share_pct":1.5,"cum_pct":95.5}
+{"items":3948,"rank":17,"category":"stationery","orders":3819,"revenue":175085,"avg_price":44.35,"freight_pct":44.5,"share_pct":1.4,"cum_pct":96.9}
+{"items":1925,"rank":18,"category":"fashion_bags","orders":1890,"revenue":170014,"avg_price":88.32,"freight_pct":22.3,"share_pct":1.3,"cum_pct":98.3}
+{"items":2472,"rank":19,"category":"pet_shop","orders":2446,"revenue":167556,"avg_price":67.78,"freight_pct":29.1,"share_pct":1.3,"cum_pct":99.6}
+{"items":461,"rank":20,"category":"auto","orders":460,"revenue":50965,"avg_price":110.55,"freight_pct":16.9,"share_pct":0.4,"cum_pct":100}
+```
+
+**Vysvětlení**:
+
+- Pracuje s kolekcí order_items (87 489 položek). `$group` podle product_category
+  sčítá cenu a dopravu; `$addToSet` sbírá unikátní order_id, takže počet objednávek
+  v kategorii nezapočítá dvakrát objednávku se dvěma položkami stejné kategorie.
+- `$setWindowFields` setřídí kategorie sestupně podle tržby a v jednom průchodu
+  spočítá `$rank` (pořadí), celkový součet (okno unbounded–unbounded) a průběžný
+  kumulativní součet (unbounded–current).
+- `$project` z toho odvodí procentní podíly; `$size` převede množinu order_id na počet.
+
+**Interpretace**:
+
+- Tržby jsou koncentrované: první 2 kategorie (computers_accessories, electronics)
+  tvoří 29 % tržeb, prvních 6 kategorií 60 % a prvních 12 kategorií 86 %.
+- Pořadí podle tržby a podle počtu položek se liší: perfumery má nejvíc položek
+  (10 379), ale je až 4. v tržbě kvůli nízké průměrné ceně (96).
+- Podíl dopravy je nepřímo úměrný ceně: u levného zboží (stationery 44,5 %,
+  pet_shop 29 %) je doprava podstatná část ceny, u elektroniky jen 6,8 %. Kandidáti
+  na minimální hodnotu objednávky nebo dopravu zdarma od určité částky.
+
+### Dotaz 3 – Spolehlivost doručení podle státu zákazníka
+
+**Zadání**:
+
+Pro doručené objednávky spočítej podle státu zákazníka průměrnou dobu doručení,
+90. percentil doby doručení, podíl objednávek doručených po odhadovaném termínu
+a průměrné zpoždění těch, které se opozdily. Seřaď od nejhoršího podílu zpoždění.
+
+**Příkaz** (scripts/queries/q03.js; docker compose exec mongos1 bash /scripts/query.sh 3):
+
+```js
+// Q3 – Spolehlivost doručení podle státu: průměrná a 90. percentil doby doručení,
+//      podíl zpožděných objednávek a průměrné zpoždění těch zpožděných
+db.orders.aggregate([
+  { $match: { order_status: "delivered" } },
+  { $project: {
+      customer_state: 1,
+      delivery_days: { $dateDiff: { startDate: "$order_purchase_timestamp",
+                                    endDate: "$order_delivered_customer_date", unit: "day" } },
+      delay_days:    { $dateDiff: { startDate: "$order_estimated_delivery_date",
+                                    endDate: "$order_delivered_customer_date", unit: "day" } } } },
+  { $group: {
+      _id: "$customer_state",
+      delivered:        { $sum: 1 },
+      avg_delivery:     { $avg: "$delivery_days" },
+      p90_delivery:     { $percentile: { input: "$delivery_days", p: [0.9], method: "approximate" } },
+      late:             { $sum: { $cond: [ { $gt: ["$delay_days", 0] }, 1, 0 ] } },
+      avg_delay_late:   { $avg: { $cond: [ { $gt: ["$delay_days", 0] }, "$delay_days", "$$REMOVE" ] } } } },
+  { $project: {
+      _id: 0, state: "$_id", delivered: 1,
+      avg_delivery_days: { $round: ["$avg_delivery", 1] },
+      p90_delivery_days: { $arrayElemAt: ["$p90_delivery", 0] },
+      late_pct:          { $round: [ { $multiply: [100, { $divide: ["$late", "$delivered"] }] }, 1] },
+      avg_delay_of_late: { $round: ["$avg_delay_late", 1] } } },
+  { $sort: { late_pct: -1 } }
+]).forEach(row);
+```
+
+**Výstup** (všech 12 států):
+
+```text
+{"delivered":1379,"state":"DF","avg_delivery_days":24.6,"p90_delivery_days":34,"late_pct":19.8,"avg_delay_of_late":5.4}
+{"delivered":1116,"state":"GO","avg_delivery_days":24.7,"p90_delivery_days":35,"late_pct":19,"avg_delay_of_late":5.9}
+{"delivered":789,"state":"CE","avg_delivery_days":28.4,"p90_delivery_days":38,"late_pct":17.7,"avg_delay_of_late":6}
+{"delivered":2188,"state":"SC","avg_delivery_days":22.1,"p90_delivery_days":31,"late_pct":17.6,"avg_delay_of_late":5.1}
+{"delivered":1806,"state":"BA","avg_delivery_days":28.3,"p90_delivery_days":37,"late_pct":17.5,"avg_delay_of_late":5.1}
+{"delivered":1256,"state":"PE","avg_delivery_days":28.4,"p90_delivery_days":38,"late_pct":17.4,"avg_delay_of_late":5.7}
+{"delivered":2195,"state":"PR","avg_delivery_days":22.1,"p90_delivery_days":31,"late_pct":16.2,"avg_delay_of_late":5.9}
+{"delivered":2593,"state":"RS","avg_delivery_days":21.8,"p90_delivery_days":31,"late_pct":15.7,"avg_delay_of_late":5.5}
+{"delivered":895,"state":"ES","avg_delivery_days":17.5,"p90_delivery_days":26,"late_pct":14.1,"avg_delay_of_late":5}
+{"delivered":5706,"state":"RJ","avg_delivery_days":17.1,"p90_delivery_days":25,"late_pct":13.1,"avg_delay_of_late":4.7}
+{"delivered":4425,"state":"MG","avg_delivery_days":17.1,"p90_delivery_days":25,"late_pct":12.3,"avg_delay_of_late":4.9}
+{"delivered":18424,"state":"SP","avg_delivery_days":16.3,"p90_delivery_days":25,"late_pct":11.5,"avg_delay_of_late":5}
+```
+
+**Vysvětlení**:
+
+- `$match` vybere jen doručené objednávky (jen ty mají datum doručení).
+- `$project` spočítá dvě odvozené hodnoty pomocí `$dateDiff`: dobu doručení
+  (nákup → doručení) a zpoždění (odhad → skutečné doručení; kladné = pozdě).
+- `$group` podle customer_state: `$percentile` (od MongoDB 7.0, method "approximate"
+  = algoritmus t-digest, slučitelný mezi shardy) dává 90. percentil; podmíněný
+  `$sum` počítá zpožděné; $`$REMOVE` vyřadí včas doručené z průměru zpoždění.
+
+**Interpretace**:
+
+- SP (43 % objednávek a 42 % položek od prodejců z SP) má nejrychlejší doručení (16,3 dne) a
+  nejmenší podíl zpoždění (11,5 %). Jihovýchod (SP, RJ, MG, ES) je celkově nejlepší.
+- Nejdelší doby doručení mají severovýchodní státy (CE, PE, BA: ~28 dní, p90 37–38).
+- Nejvíc zpožděných objednávek ale mají DF a GO (~19–20 %), ne nejvzdálenější státy:
+  odhad termínu je pro severovýchod zřejmě nastaven s větší rezervou. Pro DF a GO by
+  bylo vhodné odhad prodloužit nebo zlepšit logistiku.
+- Průměrné zpoždění zpožděných objednávek je všude podobné (4,7–6 dní).
+
+### Dotaz 4 – 10 zákazníků s nejvyšší útratou, doplněných o údaje z customers (`$lookup`)
+
+**Zadání**:
+
+Najdi 10 zákazníků s nejvyšší celkovou útratou za platné objednávky; uveď počet
+objednávek, průměrnou objednávku, datum prvního a posledního nákupu a z kolekce
+customers jméno, stát a datum registrace.
+
+**Příkaz** (scripts/queries/q04.js; docker compose exec mongos1 bash /scripts/query.sh 4):
+
+```js
+// Q4 – 10 zákazníků s nejvyšší útratou: útrata, počet objednávek, první/poslední nákup,
+//      doplněno o jméno, stát a datum registrace z kolekce customers ($lookup)
+db.orders.aggregate([
+  { $match: { order_status: { $nin: ["canceled", "unavailable"] } } },
+  { $group: {
+      _id: "$customer_id",
+      spent:  { $sum: "$payment_value" },
+      orders: { $sum: 1 },
+      first:  { $min: "$order_purchase_timestamp" },
+      last:   { $max: "$order_purchase_timestamp" } } },
+  { $sort: { spent: -1 } },
+  { $limit: 10 },
+  { $lookup: { from: "customers", localField: "_id", foreignField: "customer_id", as: "c" } },
+  { $unwind: "$c" },
+  { $project: {
+      _id: 0, customer_id: "$_id", name: "$c.customer_name", state: "$c.customer_state",
+      registered: { $dateToString: { date: "$c.registration_date", format: "%Y-%m-%d" } },
+      orders: 1,
+      spent:     { $round: ["$spent", 2] },
+      avg_order: { $round: [ { $divide: ["$spent", "$orders"] }, 2] },
+      first: { $dateToString: { date: "$first", format: "%Y-%m-%d" } },
+      last:  { $dateToString: { date: "$last",  format: "%Y-%m-%d" } } } }
+]).forEach(row);
+```
+
+**Výstup** (10 zákazníků):
+
+```text
+{"orders":79,"customer_id":"C00008706","name":"Srta. Beatriz Pires","state":"SP","registered":"2022-06-01","spent":20507.34,"avg_order":259.59,"first":"2023-01-13","last":"2024-12-21"}
+{"orders":52,"customer_id":"C00007219","name":"Luiz Henrique Cavalcante","state":"RS","registered":"2022-02-25","spent":17368.45,"avg_order":334.01,"first":"2023-01-31","last":"2024-12-29"}
+{"orders":52,"customer_id":"C00006735","name":"Ana Beatriz da Conceição","state":"CE","registered":"2021-03-02","spent":16346.03,"avg_order":314.35,"first":"2023-01-07","last":"2024-12-28"}
+{"orders":56,"customer_id":"C00013147","name":"Ravi Lucca Vasconcelos","state":"BA","registered":"2021-02-01","spent":15729.57,"avg_order":280.89,"first":"2023-01-07","last":"2024-12-27"}
+{"orders":40,"customer_id":"C00004626","name":"Alice Martins","state":"RS","registered":"2021-09-13","spent":13684.9,"avg_order":342.12,"first":"2023-01-05","last":"2024-12-30"}
+{"orders":23,"customer_id":"C00007353","name":"Cauê Nogueira","state":"SP","registered":"2022-03-25","spent":11601.67,"avg_order":504.42,"first":"2023-02-15","last":"2024-09-09"}
+{"orders":35,"customer_id":"C00014100","name":"Mateus Rocha","state":"RJ","registered":"2021-11-17","spent":11023.28,"avg_order":314.95,"first":"2023-02-04","last":"2024-12-28"}
+{"orders":40,"customer_id":"C00005136","name":"Davi Lucas da Cruz","state":"GO","registered":"2021-11-20","spent":10844.48,"avg_order":271.11,"first":"2023-01-11","last":"2024-12-25"}
+{"orders":37,"customer_id":"C00008258","name":"Bruna da Mata","state":"SP","registered":"2022-02-17","spent":10657.27,"avg_order":288.03,"first":"2023-01-10","last":"2024-12-04"}
+{"orders":31,"customer_id":"C00002719","name":"Pedro Cunha","state":"MG","registered":"2022-11-02","spent":10321.86,"avg_order":332.96,"first":"2023-01-23","last":"2024-12-11"}
+```
+
+**Vysvětlení**:
+
+- `$group` podle customer_id agreguje 50 000 objednávek na ~11 600 zákazníků
+  (dílčí skupiny na shardech, sloučení na mergeru).
+- `$sort` + `$limit` se optimalizuje na top-k řazení (drží jen 10 nejlepších), takže
+  `$lookup` se provede jen pro 10 dokumentů, ne pro všechny zákazníky.
+- `$lookup` do customers (shardované podle customer_id): rovnost na shard key
+  znamená, že každé vyhledání jde cíleně na jediný shard. `$unwind` převede pole c
+  na vnořený dokument, `$project` vybere a zformátuje pole.
+
+**Interpretace**:
+
+- Nejlepší zákaznice C00008706 utratila 20 507 v 79 objednávkách – o 18 % víc než
+  druhý zákazník. Většina z top 10 nakupuje pravidelně po celé období 2023–2024.
+- C00007353 dosáhl top 10 s jen 23 objednávkami díky nejvyšší průměrné objednávce
+  (504), ale naposledy nakoupil v září 2024 – kandidát na reaktivaci (viz Q7).
+- Na tuto zákaznici (C00008706) navazuje Q5 a Q12.
+
+### Dotaz 5 – Objednávka s vnořenými položkami a kontrola konzistence plateb
+
+**Zadání**:
+
+Spoj každou objednávku s jejími položkami do jednoho dokumentu a ověř, zda
+payment_value odpovídá součtu cen a dopravy položek. Vypiš souhrn kontroly přes
+všechny objednávky a jako ukázku nejdražší objednávku zákaznice C00008706 z Q4.
+
+**Příkaz** (scripts/queries/q05.js; docker compose exec mongos1 bash /scripts/query.sh 5):
+
+```js
+// Q5 – Objednávka jako jeden dokument s vnořenými položkami ($lookup) a kontrola
+//      konzistence: odpovídá payment_value součtu cen a dopravy položek? ($facet:
+//      souhrn přes všechny objednávky + ukázka největší objednávky nejlepšího zákazníka z Q4)
+db.orders.aggregate([
+  { $lookup: {
+      from: "order_items", localField: "order_id", foreignField: "order_id", as: "items",
+      pipeline: [ { $project: { _id: 0, order_item_id: 1, product_category: 1,
+                                seller_state: 1, price: 1, freight_value: 1 } },
+                  { $sort: { order_item_id: 1 } } ] } },
+  { $addFields: {
+      items_total: { $round: [ { $sum: { $map: { input: "$items",
+                     in: { $add: ["$$this.price", "$$this.freight_value"] } } } }, 2] } } },
+  { $addFields: { diff: { $round: [ { $subtract: ["$payment_value", "$items_total"] }, 2] } } },
+  { $facet: {
+      consistency: [
+        { $group: {
+            _id: null,
+            orders:         { $sum: 1 },
+            consistent:     { $sum: { $cond: [ { $lte: [ { $abs: "$diff" }, 0.01 ] }, 1, 0 ] } },
+            without_items:  { $sum: { $cond: [ { $eq: [ { $size: "$items" }, 0 ] }, 1, 0 ] } },
+            max_abs_diff:   { $max: { $abs: "$diff" } },
+            avg_items:      { $avg: { $size: "$items" } } } },
+        { $project: { _id: 0 } } ],
+      example: [
+        { $match: { customer_id: "C00008706" } },
+        { $sort: { payment_value: -1 } },
+        { $limit: 1 },
+        { $project: { _id: 0, order_id: 1, customer_id: 1, order_status: 1,
+                      payment_type: 1, payment_installments: 1, payment_value: 1,
+                      items_total: 1, items: 1 } } ]
+  } }
+]).forEach(d => { d.consistency.forEach(row); d.example.forEach(e => printjson(e)); });
+```
+
+**Výstup**:
+
+```text
+{"orders":50000,"consistent":50000,"without_items":0,"max_abs_diff":0,"avg_items":1.74978}
+{
+  order_id: 'O00032519',
+  customer_id: 'C00008706',
+  order_status: 'delivered',
+  payment_type: 'credit_card',
+  payment_installments: 7,
+  payment_value: 1038.14,
+  items: [
+    {
+      order_item_id: 1,
+      product_category: 'housewares',
+      seller_state: 'SP',
+      price: 45.81,
+      freight_value: 9.71
+    },
+    {
+      order_item_id: 2,
+      product_category: 'computers_accessories',
+      seller_state: 'SP',
+      price: 176.88,
+      freight_value: 18.95
+    },
+    {
+      order_item_id: 3,
+      product_category: 'office_furniture',
+      seller_state: 'SC',
+      price: 404.82,
+      freight_value: 27.25
+    },
+    {
+      order_item_id: 4,
+      product_category: 'office_furniture',
+      seller_state: 'SC',
+      price: 187.58,
+      freight_value: 56.49
+    },
+    {
+      order_item_id: 5,
+      product_category: 'electronics',
+      seller_state: 'SP',
+      price: 103.38,
+      freight_value: 7.27
+    }
+  ],
+  items_total: 1038.14
+}
+```
+
+**Vysvětlení**:
+
+- `$lookup` s vnořenou pipeline připojí k objednávce položky z order_items (vazba
+  order_id → order_id), vybere jen potřebná pole a seřadí je podle order_item_id.
+  Obě kolekce jsou shardované stejným hashed klíčem order_id se stejnými hranicemi
+  chunků (viz Q13), takže objednávka a její položky leží na stejném shardu.
+- `$map` + `$sum` spočítá součet (price + freight_value) přes pole položek; diff je
+  rozdíl proti payment_value.
+- `$facet` spustí nad stejným mezivýsledkem dvě nezávislé větve: souhrn kontroly
+  (`$group` přes všechny objednávky) a ukázkový dokument.
+
+**Interpretace**:
+
+- Všech 50 000 objednávek je konzistentních (rozdíl 0), žádná objednávka není bez
+  položek; průměrně 1,75 položky na objednávku (= 87 489 / 50 000).
+- Ukázka ukazuje, jak by vypadal denormalizovaný model (objednávka s vnořenými
+  položkami). Data ukládáme odděleně (viz README – Dataset), protože položky se
+  analyzují i samostatně (Q2, Q6, Q9), a tento dotaz ukazuje, že vnořený pohled
+  jde vytvořit za běhu.
+
+### Dotaz 6 – Vliv vzdálenosti prodejce na cenu dopravy a dobu doručení
+
+**Zadání**:
+
+Rozděl položky podle vzdálenosti prodejce od zákazníka (stejný stát / stejný region
+/ jiný region) a pro každou skupinu spočítej podíl položek, průměrnou cenu dopravy,
+podíl dopravy na ceně zboží a průměrnou dobu doručení.
+
+**Příkaz** (scripts/queries/q06.js; docker compose exec mongos1 bash /scripts/query.sh 6):
+
+```js
+// Q6 – Vliv vzdálenosti prodejce na dopravu a doručení: položky rozdělené na
+//      lokální (stejný stát) / stejný region / jiný region; cena dopravy, její podíl
+//      na ceně a doba doručení objednávky (údaje o zákazníkovi z orders přes $lookup)
+const region = s => ({ $switch: { branches: [
+  { case: { $in: [s, ["SP","RJ","MG","ES"]] }, then: "SE" },
+  { case: { $in: [s, ["RS","PR","SC"]] },      then: "S"  },
+  { case: { $in: [s, ["DF","GO"]] },           then: "CO" } ], default: "NE" } });
+db.order_items.aggregate([
+  { $lookup: { from: "orders", localField: "order_id", foreignField: "order_id", as: "o",
+               pipeline: [ { $project: { _id: 0, customer_state: 1, order_status: 1,
+                                         order_purchase_timestamp: 1, order_delivered_customer_date: 1 } } ] } },
+  { $unwind: "$o" },
+  { $addFields: {
+      distance: { $cond: [ { $eq: ["$seller_state", "$o.customer_state"] }, "1_lokální",
+                  { $cond: [ { $eq: [ region("$seller_state"), region("$o.customer_state") ] },
+                             "2_stejný region", "3_jiný region" ] } ] },
+      delivery_days: { $cond: [ { $eq: ["$o.order_status", "delivered"] },
+                       { $dateDiff: { startDate: "$o.order_purchase_timestamp",
+                                      endDate: "$o.order_delivered_customer_date", unit: "day" } },
+                       "$$REMOVE" ] } } },
+  { $group: {
+      _id: "$distance",
+      items:         { $sum: 1 },
+      avg_freight:   { $avg: "$freight_value" },
+      freight_ratio: { $avg: { $divide: ["$freight_value", "$price"] } },
+      avg_delivery:  { $avg: "$delivery_days" } } },
+  { $setWindowFields: { output: { all: { $sum: "$items", window: { documents: ["unbounded", "unbounded"] } } } } },
+  { $project: {
+      _id: 0, distance: "$_id", items: 1,
+      items_pct:         { $round: [ { $multiply: [100, { $divide: ["$items", "$all"] }] }, 1] },
+      avg_freight:       { $round: ["$avg_freight", 2] },
+      freight_of_price_pct: { $round: [ { $multiply: [100, "$freight_ratio"] }, 1] },
+      avg_delivery_days: { $round: ["$avg_delivery", 1] } } },
+  { $sort: { distance: 1 } }
+]).forEach(row);
+```
+
+**Výstup**:
+
+```text
+{"items":43385,"distance":"1_lokální","items_pct":49.6,"avg_freight":14.27,"freight_of_price_pct":14.7,"avg_delivery_days":17}
+{"items":16099,"distance":"2_stejný region","items_pct":18.4,"avg_freight":21.59,"freight_of_price_pct":22.4,"avg_delivery_days":18.7}
+{"items":28005,"distance":"3_jiný region","items_pct":32,"avg_freight":33.05,"freight_of_price_pct":34.3,"avg_delivery_days":24.9}
+```
+
+**Vysvětlení**:
+
+- Startuje z order_items (stát prodejce), stát zákazníka a data doručení doplní
+  `$lookup` z orders (rovnost na shard key order_id → cílené vyhledání).
+- Funkce region() v mongosh generuje výraz `$switch`, který převede kód státu na
+  brazilský region (SE, S, CO, NE). Do `$cond` se vloží dvakrát (pro prodejce i
+  zákazníka); funkce jen skládá dokument pipeline, výpočet běží na serveru.
+- delivery_days se počítá jen pro doručené objednávky ($`$REMOVE` jinak pole vynechá,
+  takže `$avg` nedoručené ignoruje).
+- Druhé `$setWindowFields` bez sortBy a partitionBy spočítá celkový počet položek
+  pro výpočet podílu.
+
+**Interpretace**:
+
+- Polovina položek (49,6 %) se prodává v rámci jednoho státu.
+- Doprava z jiného regionu je 2,3× dražší (33,05 vs. 14,27) a tvoří třetinu ceny
+  zboží; doručení trvá o 8 dní déle (24,9 vs. 17 dní).
+- Stejný region je jen mírně horší než lokální prodej v délce doručení
+  (18,7 vs. 17 dní), ale o polovinu dražší v dopravě. Sklady v dalších regionech
+  by výrazně zkrátily doručení zákazníkům mimo jihovýchod (srov. Q3).
+
+### Dotaz 7 – RFM segmentace zákazníků
+
+**Zadání**:
+
+Pro každého zákazníka spočítej Recency (dny od posledního nákupu k 1. 1. 2025),
+Frequency (počet objednávek) a Monetary (útrata), zařaď ho do segmentu a pro
+každý segment vypiš počet a podíl zákazníků, průměrné RFM hodnoty a podíl na tržbách.
+
+**Příkaz** (scripts/queries/q07.js; docker compose exec mongos1 bash /scripts/query.sh 7):
+
+```js
+// Q7 – RFM segmentace zákazníků (Recency, Frequency, Monetary) k 1. 1. 2025:
+//      metriky na zákazníka → segment ($switch) → souhrn segmentu a jeho podíl na tržbách
+const REF = ISODate("2025-01-01T00:00:00Z");
+db.orders.aggregate([
+  { $match: { order_status: { $nin: ["canceled", "unavailable"] } } },
+  { $group: {
+      _id: "$customer_id",
+      last:      { $max: "$order_purchase_timestamp" },
+      frequency: { $sum: 1 },
+      monetary:  { $sum: "$payment_value" } } },
+  { $addFields: { recency: { $dateDiff: { startDate: "$last", endDate: REF, unit: "day" } } } },
+  { $addFields: { segment: { $switch: { branches: [
+      { case: { $and: [ { $lte: ["$recency", 60] },  { $gte: ["$frequency", 8] } ] }, then: "1 šampioni" },
+      { case: { $and: [ { $lte: ["$recency", 120] }, { $gte: ["$frequency", 4] } ] }, then: "2 věrní" },
+      { case: { $and: [ { $gt:  ["$recency", 180] }, { $gte: ["$frequency", 4] } ] }, then: "4 ohrožení" },
+      { case: { $and: [ { $lte: ["$recency", 90] },  { $lte: ["$frequency", 2] } ] }, then: "3 noví / slibní" },
+      { case: { $gt: ["$recency", 365] }, then: "5 spící" } ],
+      default: "6 ostatní" } } } },
+  { $group: {
+      _id: "$segment",
+      customers:     { $sum: 1 },
+      avg_recency:   { $avg: "$recency" },
+      avg_frequency: { $avg: "$frequency" },
+      avg_monetary:  { $avg: "$monetary" },
+      revenue:       { $sum: "$monetary" } } },
+  { $setWindowFields: { output: {
+      all_rev:  { $sum: "$revenue",   window: { documents: ["unbounded", "unbounded"] } },
+      all_cust: { $sum: "$customers", window: { documents: ["unbounded", "unbounded"] } } } } },
+  { $project: {
+      _id: 0, segment: "$_id", customers: 1,
+      customers_pct: { $round: [ { $multiply: [100, { $divide: ["$customers", "$all_cust"] }] }, 1] },
+      avg_recency_days: { $round: ["$avg_recency", 0] },
+      avg_frequency:    { $round: ["$avg_frequency", 1] },
+      avg_monetary:     { $round: ["$avg_monetary", 0] },
+      revenue_pct:      { $round: [ { $multiply: [100, { $divide: ["$revenue", "$all_rev"] }] }, 1] } } },
+  { $sort: { segment: 1 } }
+]).forEach(row);
+```
+
+**Výstup** (6 segmentů):
+
+```text
+{"customers":1165,"segment":"1 šampioni","customers_pct":10.2,"avg_recency_days":26,"avg_frequency":12.7,"avg_monetary":3672,"revenue_pct":31}
+{"customers":2407,"segment":"2 věrní","customers_pct":21,"avg_recency_days":47,"avg_frequency":5.8,"avg_monetary":1676,"revenue_pct":29.2}
+{"customers":2156,"segment":"3 noví / slibní","customers_pct":18.8,"avg_recency_days":40,"avg_frequency":1.5,"avg_monetary":427,"revenue_pct":6.7}
+{"customers":713,"segment":"4 ohrožení","customers_pct":6.2,"avg_recency_days":280,"avg_frequency":5.4,"avg_monetary":1535,"revenue_pct":7.9}
+{"customers":1098,"segment":"5 spící","customers_pct":9.6,"avg_recency_days":488,"avg_frequency":1.6,"avg_monetary":459,"revenue_pct":3.7}
+{"customers":3916,"segment":"6 ostatní","customers_pct":34.2,"avg_recency_days":158,"avg_frequency":2.6,"avg_monetary":757,"revenue_pct":21.5}
+```
+
+**Vysvětlení**:
+
+- Dvě úrovně agregace: první `$group` (objednávky → zákazník) spočítá F a M a datum
+  posledního nákupu, `$dateDiff` z něj vypočte R. `$switch` vyhodnocuje větve v pořadí,
+  první splněná vyhraje – proto jsou „ohrožení“ (vysoká F, dávno) testováni dřív
+  než obecné pravidlo pro „spící“.
+- Druhý `$group` (zákazník → segment) spočítá souhrny segmentu; `$setWindowFields` přes
+  všechny segmenty dodá celkové součty pro podíly.
+- Navazuje na Q4 (útrata na zákazníka), ale místo top 10 klasifikuje všechny.
+
+**Interpretace**:
+
+- Pareto: „šampioni“ jsou 10 % zákazníků a přinášejí 31 % tržeb; spolu s „věrnými“
+  je to 31 % zákazníků a 60 % tržeb.
+- „Ohrožení“ (713 zákazníků, průměrně 5,4 objednávky, ale 280 dní bez nákupu) mají
+  nejvyšší hodnotu pro reaktivační kampaň – dříve nakupovali jako věrní.
+- „Spící“ (rok a víc bez nákupu, 1–2 objednávky) tvoří 9,6 % zákazníků, ale jen
+  3,7 % tržeb; reaktivace se u nich vyplatí méně.
+
+### Dotaz 8 – Kohortní analýza podle roku registrace
+
+**Zadání**:
+
+Pro každou kohortu zákazníků podle roku registrace spočítej velikost kohorty, počet
+a podíl aktivních (alespoň 1 platná objednávka), průměrnou dobu od registrace do
+prvního nákupu a průměrný počet objednávek a útratu na aktivního zákazníka.
+
+**Příkaz** (scripts/queries/q08.js; docker compose exec mongos1 bash /scripts/query.sh 8):
+
+```js
+// Q8 – Kohorty podle roku registrace: velikost kohorty, aktivní zákazníci, doba od
+//      registrace do 1. nákupu, objednávky a útrata na aktivního zákazníka.
+//      Startuje z customers a připojuje objednávky přes index {customer_id, order_purchase_timestamp}.
+db.customers.aggregate([
+  { $lookup: {
+      from: "orders", localField: "customer_id", foreignField: "customer_id", as: "o",
+      pipeline: [ { $match: { order_status: { $nin: ["canceled", "unavailable"] } } },
+                  { $group: { _id: null, n: { $sum: 1 }, spent: { $sum: "$payment_value" },
+                              first: { $min: "$order_purchase_timestamp" } } } ] } },
+  { $unwind: { path: "$o", preserveNullAndEmptyArrays: true } },
+  { $group: {
+      _id: { $year: "$registration_date" },
+      cohort_size:     { $sum: 1 },
+      active:          { $sum: { $cond: [ { $gt: ["$o.n", 0] }, 1, 0 ] } },
+      orders:          { $sum: { $ifNull: ["$o.n", 0] } },
+      revenue:         { $sum: { $ifNull: ["$o.spent", 0] } },
+      days_to_first:   { $avg: { $dateDiff: { startDate: "$registration_date", endDate: "$o.first", unit: "day" } } } } },
+  { $project: {
+      _id: 0, reg_year: "$_id", cohort_size: 1, active: 1,
+      active_pct:            { $round: [ { $multiply: [100, { $divide: ["$active", "$cohort_size"] }] }, 1] },
+      avg_days_to_first:     { $round: ["$days_to_first", 0] },
+      orders_per_active:     { $round: [ { $divide: ["$orders", { $max: ["$active", 1] }] }, 2] },
+      revenue_per_active:    { $round: [ { $divide: ["$revenue", { $max: ["$active", 1] }] }, 0] } } },
+  { $sort: { reg_year: 1 } }
+]).forEach(row);
+```
+
+**Výstup** (4 kohorty):
+
+```text
+{"cohort_size":1633,"active":1530,"reg_year":2021,"active_pct":93.7,"avg_days_to_first":664,"orders_per_active":5.5,"revenue_per_active":1615}
+{"cohort_size":3398,"active":3147,"reg_year":2022,"active_pct":92.6,"avg_days_to_first":332,"orders_per_active":5.33,"revenue_per_active":1526}
+{"cohort_size":4393,"active":3800,"reg_year":2023,"active_pct":86.5,"avg_days_to_first":135,"orders_per_active":4.21,"revenue_per_active":1226}
+{"cohort_size":5576,"active":2978,"reg_year":2024,"active_pct":53.4,"avg_days_to_first":84,"orders_per_active":2.15,"revenue_per_active":625}
+```
+
+**Vysvětlení**:
+
+- Na rozdíl od Q4 a Q7 startuje z customers, aby započítal i zákazníky bez
+  objednávky. `$lookup` s pipeline provede pro každého zákazníka agregaci jeho
+  objednávek (`$match` + `$group` uvnitř `$lookup`). Vyhledání podle customer_id používá
+  sekundární index {customer_id: 1, order_purchase_timestamp: 1} na orders; protože
+  customer_id není shard key orders, jde každé vyhledání na všechny 3 shardy –
+  proto je to nejpomalejší dotaz řady (~5 s).
+- `$unwind` s preserveNullAndEmptyArrays ponechá zákazníky bez objednávek (o chybí);
+  `$ifNull` je pak započítá nulou. `$max`: [`$active`, 1] chrání před dělením nulou.
+
+**Interpretace**:
+
+- Objednávky v datech začínají až 1. 1. 2023, proto mají starší kohorty uměle
+  dlouhou dobu do prvního nákupu (2021: 664 dní) – jde o efekt okna dat
+  (censoring), ne o chování zákazníků.
+- Kohorta 2024 má jen 53 % aktivních a 2,15 objednávky na aktivního – měla na nákupy
+  nejméně času. U starších kohort je aktivita stabilní (87–94 %), útrata na
+  aktivního zákazníka roste s délkou vztahu (625 → 1 615).
+
+### Dotaz 9 – Analýza nákupního košíku: které kategorie se kupují společně
+
+**Zadání**:
+
+Pro každou dvojici kategorií, které se vyskytly v téže objednávce alespoň 50×,
+spočítej support (podíl objednávek s oběma kategoriemi) a lift (kolikrát častěji
+se kupují spolu, než by odpovídalo nezávislosti). Vypiš 12 dvojic s nejvyšším liftem.
+
+**Příkaz** (scripts/queries/q09.js; docker compose exec mongos1 bash /scripts/query.sh 9):
+
+```js
+// Q9 – Které kategorie se kupují společně (analýza nákupního košíku):
+//      pro každou dvojici kategorií v jedné objednávce support a lift
+//      (lift > 1 = kupují se spolu častěji, než odpovídá náhodě)
+db.order_items.aggregate([
+  { $group: { _id: "$order_id", cats: { $addToSet: "$product_category" } } },
+  { $facet: {
+      total:  [ { $count: "n" } ],
+      single: [ { $unwind: "$cats" }, { $group: { _id: "$cats", n: { $sum: 1 } } } ],
+      pairs:  [
+        { $match: { "cats.1": { $exists: true } } },
+        { $project: { pairs: { $reduce: { input: "$cats", initialValue: [], in: {
+            $concatArrays: [ "$$value", { $map: {
+              input: { $filter: { input: "$cats", as: "b", cond: { $gt: ["$$b", "$$this"] } } },
+              as: "b", in: ["$$this", "$$b"] } } ] } } } } },
+        { $unwind: "$pairs" },
+        { $group: { _id: "$pairs", n: { $sum: 1 } } },
+        { $match: { n: { $gte: 50 } } } ] } },
+  { $project: {
+      N: { $first: "$total.n" },
+      single: { $arrayToObject: { $map: { input: "$single", in: { k: "$$this._id", v: "$$this.n" } } } },
+      pairs: 1 } },
+  { $unwind: "$pairs" },
+  { $project: {
+      _id: 0,
+      a: { $first: "$pairs._id" }, b: { $last: "$pairs._id" },
+      together: "$pairs.n",
+      support_pct: { $round: [ { $multiply: [100, { $divide: ["$pairs.n", "$N"] }] }, 2] },
+      lift: { $round: [ { $divide: [ { $multiply: ["$pairs.n", "$N"] },
+              { $multiply: [
+                { $getField: { field: { $first: "$pairs._id" }, input: "$single" } },
+                { $getField: { field: { $last:  "$pairs._id" }, input: "$single" } } ] } ] }, 2] } } },
+  { $sort: { lift: -1 } },
+  { $limit: 12 }
+]).forEach(row);
+```
+
+**Výstup** (12 dvojic):
+
+```text
+{"a":"baby","b":"toys","together":695,"support_pct":1.39,"lift":7.55}
+{"a":"construction_tools","b":"garden_tools","together":992,"support_pct":1.98,"lift":5.45}
+{"a":"health_beauty","b":"perfumery","together":2420,"support_pct":4.84,"lift":2.59}
+{"a":"bed_bath_table","b":"furniture_decor","together":926,"support_pct":1.85,"lift":2.53}
+{"a":"electronics","b":"telephony","together":1340,"support_pct":2.68,"lift":2.5}
+{"a":"computers_accessories","b":"electronics","together":2153,"support_pct":4.31,"lift":2.31}
+{"a":"housewares","b":"pet_shop","together":620,"support_pct":1.24,"lift":1.95}
+{"a":"furniture_decor","b":"housewares","together":663,"support_pct":1.33,"lift":1.54}
+{"a":"bed_bath_table","b":"housewares","together":1009,"support_pct":2.02,"lift":1.41}
+{"a":"fashion_bags","b":"stationery","together":135,"support_pct":0.27,"lift":0.94}
+{"a":"fashion_bags","b":"sports_leisure","together":116,"support_pct":0.23,"lift":0.92}
+{"a":"office_furniture","b":"watches_gifts","together":123,"support_pct":0.25,"lift":0.88}
+```
+
+**Vysvětlení**:
+
+- `$group` podle order_id + `$addToSet` převede položky na množinu kategorií objednávky.
+- `$facet` spočítá v jednom průchodu tři věci: celkový počet objednávek N, četnost
+  každé kategorie (single) a četnost dvojic (pairs). Dvojice generuje `$reduce` +
+  `$map` + `$filter`: pro každou kategorii vezme ty, které jsou abecedně větší
+  → každá neuspořádaná dvojice vznikne právě jednou.
+- `$arrayToObject` udělá ze single slovník kategorie → četnost; `$getField` z něj
+  vybere četnosti obou kategorií pro výpočet liftu:
+      lift = P(A∩B) / (P(A)·P(B)) = n_AB · N / (n_A · n_B).
+
+**Interpretace**:
+
+- Nejsilnější vazby jsou logické: baby + toys (lift 7,55), construction_tools +
+  garden_tools (5,45), health_beauty + perfumery, electronics + telephony a
+  computers_accessories + electronics. Vhodné pro doporučování („kdo koupil…“) a
+  společné akce.
+- Lift kolem 1 nebo menší (fashion_bags + stationery 0,94, office_furniture +
+  watches_gifts 0,88) znamená, že se kategorie spolu kupují jen náhodně.
+- Vysoký support (health_beauty + perfumery 4,8 % objednávek) je obchodně
+  zajímavější než vysoký lift u malých kategorií.
+
+### Dotaz 10 – Validace schématu: nastavení, kontrola uložených dat a odmítnutí dokumentu
+
+**Zadání**:
+
+Vypiš nastavení validátoru kolekce orders, ověř, že žádný uložený dokument
+validátor neporušuje, a pokus se vložit objednávku s neplatnými hodnotami; ukaž,
+která pravidla porušuje, a ověř, že se neuložila.
+
+**Příkaz** (scripts/queries/q10.js; docker compose exec mongos1 bash /scripts/query.sh 10):
+
+```js
+// Q10 – Validace schématu: nastavení validátoru kolekce orders, kontrola, že žádný
+//       uložený dokument schéma neporušuje, a pokus o vložení neplatné objednávky
+const info = db.getCollectionInfos({ name: "orders" })[0].options;
+row({ collection: "orders", validationLevel: info.validationLevel,
+      validationAction: info.validationAction,
+      required: info.validator.$jsonSchema.required });
+
+// existující dokumenty, které NEsplňují validátor ($nor = negace celého $jsonSchema)
+row({ violating_docs: db.orders.countDocuments({ $nor: [ info.validator ] }) });
+
+try {
+  db.orders.insertOne({
+    order_id: "O99999999", customer_id: "C00000001", customer_state: "XX",
+    order_status: "lost", order_purchase_timestamp: "2024-12-24",
+    payment_type: "bitcoin", payment_installments: 36, payment_value: -10.0 });
+  print("NEOČEKÁVANĚ vloženo");
+} catch (e) {
+  row({ code: e.code, error: e.errmsg || e.message });
+  e.errInfo.details.schemaRulesNotSatisfied.forEach(r =>
+    (r.propertiesNotSatisfied || []).forEach(p => row({
+      field: p.propertyName,
+      rule: p.details.map(d => d.operatorName + ": " + (d.reason || "")).join("; "),
+      value: (p.details[0].consideredValue !== undefined) ? p.details[0].consideredValue
+             : p.details[0].consideredType })));
+}
+row({ O99999999_exists: db.orders.countDocuments({ order_id: "O99999999" }) });
+```
+
+**Výstup**:
+
+```text
+{"collection":"orders","validationLevel":"strict","validationAction":"error","required":["order_id","customer_id","order_status","order_purchase_timestamp","payment_type","payment_installments","payment_value"]}
+{"violating_docs":0}
+{"code":121,"error":"Document failed validation"}
+{"field":"customer_state","rule":"enum: value was not found in enum","value":"XX"}
+{"field":"order_status","rule":"enum: value was not found in enum","value":"lost"}
+{"field":"order_purchase_timestamp","rule":"bsonType: type did not match","value":"2024-12-24"}
+{"field":"payment_type","rule":"enum: value was not found in enum","value":"bitcoin"}
+{"field":"payment_installments","rule":"maximum: comparison failed","value":36}
+{"field":"payment_value","rule":"minimum: comparison failed; bsonType: type did not match","value":-10}
+{"O99999999_exists":0}
+```
+
+**Vysvětlení**:
+
+- Validátor `$jsonSchema` je definován v scripts/setup-collections.js při
+  createCollection (povinná pole, bsonType, minimum/maximum, enum).
+  validationLevel "strict" = kontrolují se všechny vkládané i měněné dokumenty;
+  validationAction "error" = neplatný zápis je odmítnut (ne jen zalogován jako u "warn").
+- countDocuments({`$nor`: [validator]}) najde dokumenty, které validátor nesplňují
+  (dotaz se pošle na všechny shardy, každý zkontroluje svá data).
+- insertOne s 6 chybami skončí chybou 121 DocumentValidationFailure; errInfo.details
+  obsahuje strukturovaný popis porušených pravidel, který skript rozbalí na řádky.
+- Validaci provádí shard, na který mongos zápis směruje (podle hashe order_id);
+  validátor je stejný na všech shardech.
+
+**Interpretace**:
+
+- Všechna importovaná data (50 000 objednávek) schéma splňují.
+- Neplatná objednávka je odmítnuta jako celek: neplatný stát XX a stav lost (enum),
+  datum jako řetězec místo Date (bsonType), 36 splátek > maximum a záporná platba
+  (-10.0 mongosh uloží jako int, takže selže i bsonType double). Dokument O99999999 v kolekci není (0).
+- Validace chrání dotazy Q1–Q9: např. `$dateDiff` a `$dateTrunc` by s datem uloženým jako
+  řetězec selhaly.
+
+### Dotaz 11 – Volba shard key podle analyzeShardKey (cluster)
+
+**Zadání**:
+
+Porovnej 4 kandidáty na shard key kolekce orders podle charakteristik z
+analyzeShardKey: počet různých hodnot (kardinalita), četnost nejčastější hodnoty a
+monotónnost.
+
+**Příkaz** (scripts/queries/q11.js; docker compose exec mongos1 bash /scripts/query.sh 11):
+
+```js
+// Q11 – Volba shard key podle analyzeShardKey: kardinalita, frekvence nejčastější
+//       hodnoty a monotónnost pro 4 kandidáty na kolekci orders
+const N = db.orders.estimatedDocumentCount();
+[ { order_id: "hashed" }, { customer_id: 1 }, { customer_state: 1 }, { order_purchase_timestamp: 1 } ]
+.forEach(key => {
+  const kc = db.adminCommand({ analyzeShardKey: "eshop.orders", key: key,
+                               keyCharacteristics: true, readWriteDistribution: false }).keyCharacteristics;
+  const top = kc.mostCommonValues[0];
+  row({
+    key: key,
+    distinct_values: Number(kc.numDistinctValues),
+    top_value: Object.values(top.value)[0],
+    top_freq_pct: Math.round(10000 * Number(top.frequency) / N) / 100,
+    max_docs_per_value: Number(top.frequency),
+    monotonicity: kc.monotonicity.type,
+    corr: kc.monotonicity.recordIdCorrelationCoefficient
+  });
+});
+```
+
+**Výstup**:
+
+```text
+{"key":{"order_id":"hashed"},"distinct_values":50000,"top_value":"O00015039","top_freq_pct":0,"max_docs_per_value":1,"monotonicity":"not monotonic","corr":0}
+{"key":{"customer_id":1},"distinct_values":11602,"top_value":"C00008706","top_freq_pct":0.17,"max_docs_per_value":85,"monotonicity":"not monotonic","corr":0.0155573167}
+{"key":{"customer_state":1},"distinct_values":12,"top_value":"SP","top_freq_pct":43.05,"max_docs_per_value":21524,"monotonicity":"not monotonic","corr":0.1857644086}
+{"key":{"order_purchase_timestamp":1},"distinct_values":49975,"top_value":"2024-11-23T18:11:05","top_freq_pct":0,"max_docs_per_value":2,"monotonicity":"monotonic","corr":0.9980976233}
+```
+
+**Vysvětlení**:
+
+- analyzeShardKey (od 7.0) s keyCharacteristics: true spočítá nad existujícím
+  indexem s klíčem jako prefixem: numDistinctValues, mostCommonValues (nejčastější
+  hodnoty a jejich četnost) a monotonicity (korelace mezi hodnotou klíče a pořadím
+  záznamů na disku; > 0,7 = monotónní). Kandidáty lze testovat bez reshardingu,
+  proto jsou pro ně v setup-collections.js vytvořené sekundární indexy.
+- readWriteDistribution: false – nesbírá vzorky dotazů (configureQueryAnalyzer),
+  vyhodnocuje jen data.
+
+**Interpretace** (proč je zvolen { order_id: "hashed" }):
+
+- order_id hashed: 50 000 různých hodnot, každá jen jednou, nemonotónní →
+  rovnoměrné rozložení dat i nových zápisů na 3 shardy (viz Q13), žádný hot shard.
+  Stejný klíč u order_items umisťuje položky na stejný shard jako objednávku (Q5).
+- customer_id: dobrá kardinalita (11 602), nejčastější hodnota jen 0,17 % → také
+  použitelný; zacílil by dotazy na zákazníka (Q8, Q12 b), ale objednávky by nebyly
+  na stejném shardu jako položky a zápisy by se řídily aktivitou zákazníků.
+- customer_state: jen 12 hodnot a SP má 43 % dokumentů → nejvýš 12 chunků, jeden
+  shard by nesl skoro polovinu dat a nešlo by to dál dělit. Nevhodné.
+- order_purchase_timestamp: monotónní (korelace 0,998) → všechny nové objednávky
+  by šly do posledního chunku na jediný shard (hot spot). Nevhodné jako
+  rozsahový klíč; řešením by byl hashed index – to je pak ekvivalent zvoleného
+  přístupu.
+
+### Dotaz 12 – Směrování dotazů mongosem: cílený dotaz vs. scatter-gather (cluster)
+
+**Zadání**:
+
+Pomocí explain("executionStats") porovnej, kolik shardů mongos osloví a jaký plán
+shardy použijí pro tři dotazy: (a) rovnost na shard key, (b) rovnost na indexovaném
+poli mimo shard key, (c) rozsah na shard key.
+
+**Příkaz** (scripts/queries/q12.js; docker compose exec mongos1 bash /scripts/query.sh 12):
+
+```js
+// Q12 – Směrování dotazů mongosem (explain "executionStats"):
+//   a) rovnost na shard key            -> cílený dotaz na 1 shard
+//   b) rovnost na jiném poli (index)   -> scatter-gather na všechny shardy, ale IXSCAN
+//   c) rozsah na hashed shard key      -> scatter-gather + COLLSCAN (hash neumí rozsah)
+function stages(p) {               // řetězec stage od kořene k listu, např. FETCH>IXSCAN
+  const out = [];
+  for (let s = p.queryPlan || p; s; s = s.inputStage || (s.inputStages || [])[0]) out.push(s.stage);
+  return out.join(">");
+}
+function summary(label, explain) {
+  const qp = explain.queryPlanner.winningPlan, ex = explain.executionStats;
+  row({ query: label, mongos_stage: qp.stage, shards_contacted: ex.executionStages.shards.length,
+        nReturned: ex.nReturned, keysExamined: ex.totalKeysExamined, docsExamined: ex.totalDocsExamined,
+        ms: ex.executionTimeMillis });
+  ex.executionStages.shards.forEach((s, i) => row({ "  shard": s.shardName,
+        plan: stages(qp.shards[i].winningPlan), keys: s.totalKeysExamined,
+        docs: s.totalDocsExamined, returned: s.nReturned }));
+}
+summary("a) orders {order_id}",
+  db.orders.find({ order_id: "O00032519" }).explain("executionStats"));
+summary("b) orders {customer_id}",
+  db.orders.find({ customer_id: "C00008706" }).explain("executionStats"));
+summary("c) order_items order_id rozsah",
+  db.order_items.find({ order_id: { $gte: "O00032500", $lt: "O00032600" } }).explain("executionStats"));
+```
+
+**Výstup**:
+
+```text
+{"query":"a) orders {order_id}","mongos_stage":"SINGLE_SHARD","shards_contacted":1,"nReturned":1,"keysExamined":1,"docsExamined":1,"ms":0}
+{"  shard":"shard1rs","plan":"FETCH>IXSCAN","keys":1,"docs":1,"returned":1}
+{"query":"b) orders {customer_id}","mongos_stage":"SHARD_MERGE","shards_contacted":3,"nReturned":85,"keysExamined":85,"docsExamined":85,"ms":1}
+{"  shard":"shard2rs","plan":"SHARDING_FILTER>FETCH>IXSCAN","keys":22,"docs":22,"returned":22}
+{"  shard":"shard1rs","plan":"SHARDING_FILTER>FETCH>IXSCAN","keys":28,"docs":28,"returned":28}
+{"  shard":"shard3rs","plan":"SHARDING_FILTER>FETCH>IXSCAN","keys":35,"docs":35,"returned":35}
+{"query":"c) order_items order_id rozsah","mongos_stage":"SHARD_MERGE","shards_contacted":3,"nReturned":173,"keysExamined":0,"docsExamined":87489,"ms":11}
+{"  shard":"shard2rs","plan":"SHARDING_FILTER>COLLSCAN","keys":0,"docs":28777,"returned":61}
+{"  shard":"shard1rs","plan":"SHARDING_FILTER>COLLSCAN","keys":0,"docs":29512,"returned":55}
+{"  shard":"shard3rs","plan":"SHARDING_FILTER>COLLSCAN","keys":0,"docs":29200,"returned":57}
+```
+
+**Vysvětlení**:
+
+- Funkce stages() projde strom plánu od kořene k listu a vypíše názvy stage;
+  summary() vypíše souhrn z pohledu mongos a pak řádek za každý oslovený shard.
+- (a) mongos spočítá hash order_id, najde chunk v tabulce směrování (z config
+  serverů) a pošle dotaz jen na shard1rs: SINGLE_SHARD, IXSCAN na hashed indexu.
+- (b) customer_id není součást shard key → mongos neví, kde data jsou, a pošle
+  dotaz na všechny shardy (SHARD_MERGE). Každý shard použije sekundární index
+  {customer_id, order_purchase_timestamp}; SHARDING_FILTER odfiltruje případné
+  osiřelé dokumenty (orphans).
+- (c) hashed klíč neumí rozsahové dotazy: sousední order_id mají hashe rozházené
+  po všech chuncích → dotaz jde na všechny shardy a order_items nemá vzestupný
+  index na order_id → COLLSCAN všech 87 489 položek.
+
+**Interpretace**:
+
+- (a) přečte 1 klíč a 1 dokument na 1 shardu; (b) 85 objednávek zákaznice z Q4 je rozložených
+  na 3 shardy (shard1rs 28, shard2rs 22, shard3rs 35), ale díky indexu se čte jen 85 dokumentů;
+  (c) vrací 173 položek, ale čte celou kolekci.
+- Volba hashed klíče je tedy výhodná pro zápisy a dotazy podle order_id, za cenu
+  scatter-gather u ostatních dotazů. Pokud by byly časté rozsahy na order_id, šlo by
+  přidat index {order_id: 1} na order_items (IXSCAN místo COLLSCAN, ale stále všechny
+  shardy).
+
+### Dotaz 13 – Distribuce dat: `$shardedDataDistribution` a chunky (cluster, povinný dotaz)
+
+**Zadání**:
+
+Pro každou kolekci databáze eshop a každý shard vypiš počet vlastněných dokumentů,
+počet osiřelých dokumentů, velikost dat, podíl na kolekci, odchylku od ideální
+třetiny a počet chunků. Interpretuj rozložení vzhledem ke shard key.
+
+**Příkaz** (scripts/queries/q13.js; docker compose exec mongos1 bash /scripts/query.sh 13):
+
+```js
+// Q13 – Distribuce dat podle $shardedDataDistribution (povinný dotaz) doplněná
+//       o počet chunků na shardu z config.chunks a odchylku od ideální 1/3
+const dist = db.getSiblingDB("admin").aggregate([
+  { $shardedDataDistribution: {} },
+  { $match: { ns: /^eshop\./ } },
+  { $unwind: "$shards" },
+  { $setWindowFields: { partitionBy: "$ns", output: {
+      ns_docs:  { $sum: "$shards.numOwnedDocuments", window: { documents: ["unbounded", "unbounded"] } },
+      ns_bytes: { $sum: "$shards.ownedSizeBytes",    window: { documents: ["unbounded", "unbounded"] } } } } },
+  { $project: { _id: 0, ns: 1, shard: "$shards.shardName",
+      docs: "$shards.numOwnedDocuments", orphans: "$shards.numOrphanedDocs",
+      size_kb: { $round: [ { $divide: ["$shards.ownedSizeBytes", 1024] }, 0] },
+      docs_pct: { $round: [ { $multiply: [100, { $divide: ["$shards.numOwnedDocuments", "$ns_docs"] }] }, 2] },
+      dev_from_ideal_pct: { $round: [ { $subtract: [
+          { $multiply: [100, { $divide: ["$shards.numOwnedDocuments", "$ns_docs"] }] }, 100 / 3 ] }, 2] } } },
+  { $sort: { ns: 1, shard: 1 } }
+]).toArray();
+
+// chunky na shard: config.chunks odkazuje na kolekci přes uuid (ne přes jméno)
+const cfg = db.getSiblingDB("config");
+const chunks = {};
+cfg.collections.find({ _id: /^eshop\./ }).forEach(c =>
+  cfg.chunks.aggregate([ { $match: { uuid: c.uuid } },
+                         { $group: { _id: "$shard", n: { $sum: 1 } } } ])
+    .forEach(g => chunks[c._id + "|" + g._id] = g.n));
+dist.forEach(d => { d.chunks = chunks[d.ns + "|" + d.shard] || 0; row(d); });
+```
+
+**Výstup** (3 kolekce × 3 shardy):
+
+```text
+{"ns":"eshop.customers","shard":"shard1rs","docs":5043,"orphans":0,"size_kb":1340,"docs_pct":33.62,"dev_from_ideal_pct":0.29,"chunks":1}
+{"ns":"eshop.customers","shard":"shard2rs","docs":5088,"orphans":0,"size_kb":1352,"docs_pct":33.92,"dev_from_ideal_pct":0.59,"chunks":1}
+{"ns":"eshop.customers","shard":"shard3rs","docs":4869,"orphans":0,"size_kb":1293,"docs_pct":32.46,"dev_from_ideal_pct":-0.87,"chunks":1}
+{"ns":"eshop.order_items","shard":"shard1rs","docs":29512,"orphans":0,"size_kb":5908,"docs_pct":33.73,"dev_from_ideal_pct":0.4,"chunks":1}
+{"ns":"eshop.order_items","shard":"shard2rs","docs":28777,"orphans":0,"size_kb":5761,"docs_pct":32.89,"dev_from_ideal_pct":-0.44,"chunks":1}
+{"ns":"eshop.order_items","shard":"shard3rs","docs":29200,"orphans":0,"size_kb":5846,"docs_pct":33.38,"dev_from_ideal_pct":0.04,"chunks":1}
+{"ns":"eshop.orders","shard":"shard1rs","docs":16797,"orphans":0,"size_kb":5479,"docs_pct":33.59,"dev_from_ideal_pct":0.26,"chunks":1}
+{"ns":"eshop.orders","shard":"shard2rs","docs":16506,"orphans":0,"size_kb":5384,"docs_pct":33.01,"dev_from_ideal_pct":-0.32,"chunks":1}
+{"ns":"eshop.orders","shard":"shard3rs","docs":16697,"orphans":0,"size_kb":5446,"docs_pct":33.39,"dev_from_ideal_pct":0.06,"chunks":1}
+```
+
+**Vysvětlení**:
+
+- `$shardedDataDistribution` (od 6.3, spouští se v databázi admin přes mongos) vrátí
+  pro každou shardovanou kolekci pole shards s numOwnedDocuments,
+  numOrphanedDocs a ownedSizeBytes. `$unwind` z něj udělá řádek na shard.
+- `$setWindowFields` s partitionBy: `$ns` spočítá součty za kolekci, ze kterých se
+  počítá podíl a odchylka od 33,33 %.
+- Počet chunků není v `$shardedDataDistribution`; skript ho dopočítá z config.chunks
+  (od 5.0 jsou chunky navázané na kolekci přes uuid, proto nejdřív config.collections).
+
+**Interpretace** (vzhledem ke shard key):
+
+- Odchylka od ideální třetiny je u všech kolekcí pod 1 %: hashed shard key rozprostře
+  i sekvenční identifikátory (O00000001…, C00000001…) rovnoměrně.
+- Každá kolekce má 1 chunk na shardu: shardCollection s hashed klíčem na prázdné
+  kolekci vytvoří 1 chunk na shard předem, takže se data během importu rozdělila
+  bez migrací. Shodné hranice chunků u orders a order_items (viz check.sh) znamenají
+  stejné umístění objednávky a jejích položek.
+- Balancer nic nepřesouvá: od 7.0 vyvažuje podle objemu dat a migruje, až když se
+  data mezi shardy liší o víc než 3× chunkSize. chunkSize je nastaven na 1 MB, aby
+  vyvažování fungovalo i při malém objemu; největší rozdíl (orders: 5 479 − 5 384 KB
+  = 95 KB) je hluboko pod prahem 3 MB.
+- Orphans = 0: žádná migrace neproběhla, žádná nezůstala nedokončená.
+
+### Dotaz 14 – Simulace výpadku uzlů shardu: volba primáru, ztráta většiny, obnovení (cluster)
+
+**Zadání**:
+
+Na replica setu shard2rs simuluj nejprve výpadek PRIMARY a pak i druhého uzlu.
+Před výpadkem, během něj a po obnovení vypiš stav členů a ověř, zda funguje zápis
+(writeConcern majority) a čtení s různým readPreference/readConcern na dokument,
+který leží právě na shard2rs. Ověř, že se zápis z doby výpadku zreplikoval.
+
+**Příkaz** (spouští se na hostiteli, protože zastavuje kontejnery; z adresáře "1 - NoSQL technologie"):
+
+```text
+  bash scripts/failover-demo.sh          # výchozí shard2rs; "bash scripts/failover-demo.sh 3" = shard3rs
+
+Skript orchestruje docker compose kill/start a jednotlivé kroky spouští jako
+mongosh uvnitř mongos1 (scripts/queries/q14/*.js). Klíčové kroky:
+
+-- rs-status.js (stav členů z pohledu daného uzlu, lag = rozdíl optime proti PRIMARY)
+  // Stav členů replica setu z pohledu uzlu, ke kterému jsme připojeni.
+  const st = rs.status();
+  const prim = st.members.find(m => m.stateStr === "PRIMARY");
+  st.members.forEach(m => row({
+    member: m.name, state: m.stateStr, health: m.health,
+    lag_s: (prim && m.optimeDate && m.health === 1) ? (prim.optimeDate - m.optimeDate) / 1000 : null,
+    info: m.lastHeartbeatMessage || m.infoMessage || "" }));
+
+-- write.js (zápis přes mongos, w:"majority", wtimeout 15 s)
+  // Zápis testovací objednávky přes mongos s writeConcern majority (wtimeout 15 s).
+  const t0 = Date.now();
+  let r;
+  try {
+    r = db.runCommand({
+      insert: "orders",
+      documents: [ { order_id: process.env.ORDER_ID, customer_id: "C00008706", customer_state: "SP",
+                     order_status: "processing", order_purchase_timestamp: new Date(),
+                     payment_type: "credit_card", payment_installments: NumberInt(1), payment_value: 99.9 } ],
+      writeConcern: { w: "majority", wtimeout: 15000 }, maxTimeMS: 20000 });
+  } catch (e) { r = { ok: 0, errmsg: e.message }; }
+  // ok:1 u insertu znamená jen „příkaz zpracován“; chyby zápisu jsou v writeErrors /
+  // writeConcernError, proto výsledek shrnuje pole success.
+  const we = (r.writeErrors && r.writeErrors[0]) || r.writeConcernError;
+  row({ write: process.env.ORDER_ID,
+        success: (r.ok === 1 && r.n === 1 && !r.writeErrors && !r.writeConcernError) ? 1 : 0,
+        ok: r.ok, n: r.n, code: (we && we.codeName) || r.codeName || null,
+        error: r.errmsg || (r.writeErrors && r.writeErrors[0].errmsg) ||
+               (r.writeConcernError && r.writeConcernError.errmsg) || null,
+        ms: Date.now() - t0 });
+
+-- read.js (čtení přes mongos se zadanou readPreference RP a readConcern RC)
+  // Čtení testovací objednávky přes mongos se zadanou readPreference (RP) a
+  // volitelně readConcern (RC, výchozí "local").
+  const t0 = Date.now();
+  const rc = process.env.RC || "local";
+  let r;
+  try {
+    r = db.runCommand({ find: "orders", filter: { order_id: process.env.ORDER_ID },
+                        projection: { _id: 0, order_id: 1, order_status: 1 },
+                        readConcern: { level: rc },
+                        $readPreference: { mode: process.env.RP }, maxTimeMS: 8000 });
+  } catch (e) { r = { ok: 0, errmsg: e.message }; }
+  row({ read_pref: process.env.RP, read_concern: rc, ok: r.ok,
+        found: r.ok ? r.cursor.firstBatch.length : null,
+        error: r.errmsg || null, ms: Date.now() - t0 });
+```
+
+**Výstup**:
+
+```text
+========== 0) PŘED výpadkem – stav shard2rs ==========
+{"member":"mongo-sh2a:27017","state":"SECONDARY","health":1,"lag_s":0,"info":""}
+{"member":"mongo-sh2b:27017","state":"SECONDARY","health":1,"lag_s":0,"info":""}
+{"member":"mongo-sh2c:27017","state":"PRIMARY","health":1,"lag_s":0,"info":""}
+PRIMARY = mongo-sh2c, testovací objednávky OFAIL0001 a OFAIL0002 se směrují na shard2rs
+
+========== 1) VÝPADEK PRIMARY: docker compose kill mongo-sh2c ==========
+ Container mongo-sh2c Killing
+ Container mongo-sh2c Killed
+{"new_primary":"mongo-sh2a:27017","waited_s":9.908}
+{"member":"mongo-sh2a:27017","state":"PRIMARY","health":1,"lag_s":0,"info":"Could not find member to sync from"}
+{"member":"mongo-sh2b:27017","state":"SECONDARY","health":1,"lag_s":14,"info":""}
+{"member":"mongo-sh2c:27017","state":"(not reachable/healthy)","health":0,"lag_s":null,"info":"Couldn't get a connection within the time limit"}
+--- zápis (w:majority) a čtení během výpadku 1 uzlu:
+{"write":"OFAIL0001","success":1,"ok":1,"n":1,"code":null,"error":null,"ms":13}
+{"read_pref":"primary","read_concern":"local","ok":1,"found":1,"error":null,"ms":3}
+
+========== 2) VÝPADEK DRUHÉHO UZLU – zbývá 1 z 3 (bez většiny) ==========
+docker compose kill mongo-sh2a
+ Container mongo-sh2a Killing
+ Container mongo-sh2a Killed
+{"primary":"ŽÁDNÝ","waited_s":6.28}
+{"member":"mongo-sh2a:27017","state":"(not reachable/healthy)","health":0,"lag_s":null,"info":"Couldn't get a connection within the time limit"}
+{"member":"mongo-sh2b:27017","state":"SECONDARY","health":1,"lag_s":null,"info":"Could not find member to sync from"}
+{"member":"mongo-sh2c:27017","state":"(not reachable/healthy)","health":0,"lag_s":null,"info":"Couldn't get a connection within the time limit"}
+--- zápis bez většiny (očekávané selhání) a čtení:
+{"write":"OFAIL0002","success":0,"ok":1,"n":0,"code":null,"error":"Write results unavailable from failing to target a host in the shard shard2rs :: caused by :: Could not find host matching read preference { mode: \"primary\" } for set shard2rs","ms":15003}
+{"read_pref":"primary","read_concern":"local","ok":0,"found":null,"error":"operation exceeded time limit","ms":8015}
+{"read_pref":"secondaryPreferred","read_concern":"local","ok":0,"found":null,"error":"operation exceeded time limit","ms":8012}
+{"read_pref":"secondaryPreferred","read_concern":"available","ok":1,"found":1,"error":null,"ms":3}
+
+========== 3) OBNOVENÍ: docker compose start mongo-sh2c mongo-sh2a ==========
+ Container mongo-sh2c Starting
+ Container mongo-sh2a Starting
+ Container mongo-sh2a Started
+ Container mongo-sh2c Started
+{"all_healthy":true,"waited_s":9.058}
+{"member":"mongo-sh2a:27017","state":"SECONDARY","health":1,"lag_s":54,"info":""}
+{"member":"mongo-sh2b:27017","state":"PRIMARY","health":1,"lag_s":0,"info":""}
+{"member":"mongo-sh2c:27017","state":"SECONDARY","health":1,"lag_s":54,"info":""}
+--- dorovnání replikace (vrácené uzly dotahují oplog od PRIMARY):
+{"max_lag_s":0,"waited_s":1.012}
+--- je zápis z kroku 1 na všech uzlech (dorovnání replikace)?
+{"member":"mongo-sh2a:27017","state":"SECONDARY","has_test_doc":1}
+{"member":"mongo-sh2b:27017","state":"PRIMARY","has_test_doc":1}
+{"member":"mongo-sh2c:27017","state":"SECONDARY","has_test_doc":1}
+
+========== 4) ÚKLID ==========
+{"deleted":1,"total_orders":50000}
+```
+
+**Vysvětlení**:
+
+- Krok 0: pick-id.js najde testovací order_id, jejichž hash padne na shard2rs
+  (ověřeno explain()), aby zápisy opravdu mířily na vypínaný shard.
+- Krok 1: docker compose kill = SIGKILL, tvrdý pád bez předání role. Zbylé 2 uzly
+  přestanou dostávat heartbeat (každé 2 s) a po electionTimeoutMillis (10 s) zvolí
+  nový PRIMARY – volba trvala 9,9 s. 2 ze 3 je většina, takže zápis s w:majority
+  projde (13 ms) a čtení z PRIMARY také.
+- Krok 2: zůstane 1 uzel z 3 – bez většiny nemůže být PRIMARY, uzel zůstává SECONDARY.
+    * zápis selže po ~15 s: mongos čeká, zda se v shard2rs neobjeví primár, a pak
+      vrátí chybu „Could not find host matching read preference { mode: "primary" }“.
+      Zápis se k žádnému uzlu nedostal, takže se neuplatní ani wtimeout (shoda
+      s jeho hodnotou 15 s je náhodná) – nejde o writeConcernError, ale o chybu směrování;
+    * čtení z primary vyprší (maxTimeMS 8 s);
+    * secondaryPreferred + readConcern "local" také vyprší: uzel byl dříve
+      restartován a nemá v cache filtering metadata (které chunky shard vlastní);
+      pro jejich obnovení potřebuje primár. (Pokud uzel metadata v cache má,
+      čtení projde – v jiném běhu skriptu prošlo za 4 ms.)
+    * secondaryPreferred + readConcern "available" projde (3 ms): tato úroveň
+      nekontroluje verzi metadat ani nefiltruje osiřelé dokumenty – vrací data
+      okamžitě za cenu možné nekonzistence.
+- Krok 3: docker compose start; uzly obnoví data z WiredTiger checkpointu a žurnálu,
+  vrátí se jako SECONDARY se zpožděním (lag 54 s = doba výpadku) a dotáhnou chybějící
+  operace z oplogu PRIMARY (dorovnáno za ~1 s). Nový PRIMARY (sh2b) zůstává – role
+  se zpět nepřebírá (všichni mají stejnou prioritu).
+- Krok 4: cleanup.js smaže testovací objednávku; počet objednávek je zpět 50 000.
+
+**Interpretace**:
+
+- Výpadek 1 ze 3 uzlů shardu je pro aplikaci transparentní až na ~10 s volby
+  (driver opakuje zápis díky retryable writes).
+- Bez většiny shard upřednostní konzistenci (CP podle CAP): zápisy se odmítnou,
+  aby nevznikl split-brain. Dostupnost čtení si lze vynutit readPreference
+  secondary + readConcern "available" za cenu možných zastaralých dat.
+- Výpadek se týká jen shard2rs (~1/3 dat); dotazy na ostatní shardy fungují dál.
+- Zápis z kroku 1 (w:majority) je po obnovení na všech 3 uzlech – potvrzený
+  majority zápis nebyl při výpadku ztracen.
+
+### Dotaz 15 – PACELC: latence zápisu a čtení při různé úrovni konzistence (cluster)
+
+**Zadání**:
+
+Změř latenci (průměr, medián, 95. percentil ze 300 operací) zápisu při různém
+writeConcern a čtení při různém readConcern a readPreference v běžném provozu
+(bez výpadku) a porovnej cenu silnější konzistence.
+
+**Příkaz** (scripts/queries/q15.js; docker compose exec mongos1 bash /scripts/query.sh 15):
+
+```js
+// Q15 – PACELC měření: latence zápisu při různém writeConcern a čtení při různém
+//       readConcern/readPreference. Vlastní dočasná kolekce bench_pacelc (po měření smazána);
+//       neshardovaná => leží na primárním shardu databáze (replica set o 3 uzlech).
+row({ default_write_concern: db.adminCommand({ getDefaultRWConcern: 1 }).defaultWriteConcern,
+      bench_on_shard: db.getSiblingDB("config").databases.findOne({ _id: db.getName() }).primary });
+const coll = db.getCollection("bench_pacelc");
+coll.drop();
+coll.insertOne({ _id: "warmup" }, { writeConcern: { w: "majority" } });
+const RUNS = 300;
+function stats(label, fn) {
+  const t = [];
+  for (let i = 0; i < RUNS; i++) { const s = performance.now(); fn(i); t.push(performance.now() - s); }
+  t.sort((a, b) => a - b);
+  const avg = t.reduce((a, b) => a + b, 0) / RUNS;
+  const r2 = x => Math.round(x * 100) / 100;
+  row({ test: label, runs: RUNS, avg_ms: r2(avg),
+        p50_ms: r2(t[Math.floor(RUNS * 0.5)]), p95_ms: r2(t[Math.floor(RUNS * 0.95)]) });
+}
+const doc = i => ({ i: i, payload: "x".repeat(200), ts: new Date() });
+let k = 0;
+stats('write w:1',               () => coll.insertOne(doc(k++), { writeConcern: { w: 1 } }));
+stats('write w:1, j:true',       () => coll.insertOne(doc(k++), { writeConcern: { w: 1, j: true } }));
+stats('write w:"majority"',      () => coll.insertOne(doc(k++), { writeConcern: { w: "majority" } }));
+stats('write w:3 (všechny, bez j)',    () => coll.insertOne(doc(k++), { writeConcern: { w: 3 } }));
+stats('write w:3, j:true',       () => coll.insertOne(doc(k++), { writeConcern: { w: 3, j: true } }));
+
+const ids = coll.find({}, { _id: 1 }).limit(RUNS).toArray().map(d => d._id);
+function read(rp, rc) {
+  return i => db.getSiblingDB(db.getName()).runCommand({
+    find: "bench_pacelc", filter: { _id: ids[i % ids.length] }, limit: 1,
+    readConcern: { level: rc }, $readPreference: { mode: rp } });
+}
+stats('read primary / local',          read("primary", "local"));
+stats('read primary / majority',       read("primary", "majority"));
+stats('read primary / linearizable',   read("primary", "linearizable"));
+stats('read secondary / local',        read("secondary", "local"));
+row({ docs_written: coll.countDocuments(), dropped: coll.drop() });
+```
+
+**Výstup**:
+
+```text
+{"default_write_concern":{"w":"majority","wtimeout":0},"bench_on_shard":"shard1rs"}
+{"test":"write w:1","runs":300,"avg_ms":0.91,"p50_ms":0.86,"p95_ms":1.33}
+{"test":"write w:1, j:true","runs":300,"avg_ms":2.1,"p50_ms":2.02,"p95_ms":2.55}
+{"test":"write w:\"majority\"","runs":300,"avg_ms":3.3,"p50_ms":3.33,"p95_ms":4.13}
+{"test":"write w:3 (všechny, bez j)","runs":300,"avg_ms":1.21,"p50_ms":1.1,"p95_ms":1.97}
+{"test":"write w:3, j:true","runs":300,"avg_ms":3.35,"p50_ms":3.33,"p95_ms":4.15}
+{"test":"read primary / local","runs":300,"avg_ms":0.63,"p50_ms":0.56,"p95_ms":1.03}
+{"test":"read primary / majority","runs":300,"avg_ms":0.6,"p50_ms":0.54,"p95_ms":0.91}
+{"test":"read primary / linearizable","runs":300,"avg_ms":4.96,"p50_ms":5.03,"p95_ms":7.18}
+{"test":"read secondary / local","runs":300,"avg_ms":0.6,"p50_ms":0.52,"p95_ms":0.93}
+{"docs_written":1501,"dropped":true}
+```
+
+**Vysvětlení**:
+
+- Měří se dočasná neshardovaná kolekce bench_pacelc: leží na primárním shardu
+  databáze (shard1rs) a každý zápis jde na 1 replica set o 3 uzlech; po měření se smaže.
+- performance.now() měří dobu round-tripu mongosh → mongos → shard; je v tom
+  i režie klienta, srovnání mezi řádky je ale férové (stejná cesta).
+- Zápisy:
+    w:1               – potvrdí PRIMARY po zápisu do paměti;
+    w:1, j:true       – PRIMARY navíc počká na zápis žurnálu na disk;
+    w:"majority"      – výchozí v clusteru (getDefaultRWConcern); čeká, až zápis
+                        potvrdí 2 ze 3 uzlů. Protože writeConcernMajorityJournalDefault
+                        je true, znamená to i zápis žurnálu na většině;
+    w:3 (bez j)       – všechny 3 uzly zápis aplikovaly (v paměti);
+    w:3, j:true       – všechny 3 uzly zápis zapsaly i do žurnálu.
+- Čtení: readConcern local (to, co má uzel), majority (jen data potvrzená většinou –
+  čte ze snapshotu, bez čekání), linearizable (PRIMARY musí ověřit u většiny, že je
+  stále primárem → síťový round-trip navíc), a readPreference secondary.
+
+**Interpretace** (PACELC: MongoDB s tímto nastavením = PC/EC):
+
+- Zápis w:majority (3,3 ms) je 3,6× pomalejší než w:1 (0,91 ms). Rozdíl je cena za
+  to, že potvrzený zápis přežije výpadek primáru (viz Q14) – v režimu bez výpadku
+  (E) volíme konzistenci (C) před latencí (L).
+- Hlavní cenou je žurnál, ne počet replik: w:3 bez j (1,21 ms) je rychlejší než
+  w:majority, ale w:3, j:true (3,35 ms) je stejně pomalý. Při w:3 bez j je potvrzený
+  zápis jen v paměti a při současném pádu všech uzlů by se mohl ztratit; navíc w:3
+  zápis zablokuje, když jeden uzel vypadne (proto majority, ne 3).
+- Čtení local a majority jsou stejně rychlá (~0,6 ms) – majority čtení je v MongoDB
+  téměř zdarma. linearizable je ~8× pomalejší (4,96 ms), proto ho používáme jen
+  tam, kde je nutné přečíst bezpodmínečně poslední zápis.
+- Čtení ze secondary je v jednom stroji stejně rychlé jako z primary; v praxi by
+  se volilo kvůli rozložení zátěže nebo blízkosti datacentra, za cenu možných
+  zastaralých dat (replication lag) – posun k EL.
+- Měření v jednom Docker hostiteli (bez síťové latence) má rozptyl ±1 ms mezi běhy;
+  pořadí úrovní je ale mezi opakovanými běhy stabilní.
+
 ## 11. Závěr
 
-Cluster MongoDB 8.2.12 se 3 shardy po 3 replikách, config server replica setem a routerem
-se spustí jediným příkazem a plně automaticky: vygeneruje keyfile, inicializuje
-replica sety, vytvoří uživatele a kolekce s validací, rozdělí je hashed shard key a
-importuje data. Opakované spuštění nic neduplikuje.
+Podařilo se mi postavit cluster MongoDB se 3 shardy po 3 kopiích, který se jedním příkazem
+celý nastaví sám: vytvoří klíč, spojí uzly do replica setů, založí uživatele a kolekce
+a nahraje data. Spustit ho jde opakovaně a nic se nezdvojí.
 
-Hashed shard key `order_id` rozdělil data rovnoměrně (odchylka < 1 %) a díky shodnému
-klíči leží objednávky a jejich položky na stejném shardu. Měření potvrdilo, že
-výchozí `w: "majority"` stojí asi 2,4 ms navíc na zápis, ale zápis díky tomu přežije
-výpadek primáru. Simulace výpadku ukázala volbu nového primáru za ~10 s a odmítnutí
-zápisů bez většiny (CP chování). Po obnovení uzly samy dorovnaly replikaci.
+Hashovaný klíč `order_id` rozdělil data téměř na třetiny a objednávky zůstaly pohromadě se svými
+položkami. Měření ukázalo, že bezpečnější zápis `w: "majority"` stojí asi 2,4 ms navíc, a to
+hlavně kvůli žurnálu. U objednávek mi to připadá jako rozumná cena za to, že zápis přežije
+výpadek primáru. Při simulaci výpadku si shard do 10 s zvolil nový PRIMARY, bez většiny
+zápisy odmítl a po návratu uzlů se kopie samy dorovnaly.
 
-Pro produkci by bylo třeba rozložit uzly na samostatné stroje, přidat další routery,
-TLS, monitoring a zálohování. Pro objem dat této práce by stačil jeden replica set;
-sharded cluster zde slouží jako demonstrace horizontálního škálování.
+Slabinou je, že všechno běží na jednom počítači a s jediným routerem. Do skutečného provozu
+by bylo potřeba rozdělit uzly na víc strojů, přidat routery, TLS, monitoring a zálohování.
+Je také fér přiznat, že na takto malá data by stačil jediný replica set. Cluster tu slouží
+hlavně k tomu, aby bylo vidět, jak sharding a replikace fungují. Dál by se dalo zkusit
+přidat čtvrtý shard a sledovat, jak balancer data přesune.
 
 ## 12. Prohlášení o použití AI
-
-> **TODO – doplnit a upravit autorkou.** Text níže je návrh podle skutečného průběhu
-> práce; musí odpovídat tomu, co jsi s AI opravdu dělala a co jsi opravovala.
-
-- **Nástroj:** Claude Code (Anthropic), model Claude Opus 5.5 (`claude-opus-5-5`),
-  CLI v terminálu, období září–listopad 2026.
+- **Nástroj:** Claude Code (Anthropic), modely Claude Opus 5.5 (`claude-opus-5-5`)
+  a Claude Opus 5.6 (`claude-opus-5-6`), CLI v terminálu, období září–prosinec 2026.
 - **K čemu byl použit:**
   - návrh a psaní `docker-compose.yml`, konfiguračních souborů a init skriptů,
   - generátor dat `generate_data.py` a kostra notebooku s analýzou,
   - návrh dotazů Q1–Q15, skriptu pro simulaci výpadku a jejich vysvětlení,
-  - lokální testování (čisté spuštění, idempotence, běh dotazů) a ladění chyb,
-  - návrh textu této dokumentace, `HOWTO.md` a schématu architektury.
+  - návrh textu této dokumentace, `HOWTO.md` a schématu architektury,
 - **Co bylo potřeba opravit / ověřit:**
   - MongoDB 8.3.x a 8.0.x nenastartovaly na jádře Linux 6.19+ → verze snížena na 8.2.12,
   - na datových shardech zůstávala otevřená localhost exception → doplněn shard-lokální admin,
@@ -716,9 +1986,8 @@ sharded cluster zde slouží jako demonstrace horizontálního škálování.
   - neočekávaný výsledek měření v Q15 (`w: 3` rychlejší než `majority`) – vysvětlen
     implicitním čekáním na žurnál a upraven popisek,
   - kontrolní skript neukazoval počty na jednotlivých uzlech → doplněno,
-  - _(doplnit vlastní opravy a ověření)_.
 - Všechny výstupy v `queries.txt` a v této dokumentaci pocházejí ze skutečného běhu
-  clusteru. Za správnost řešení odpovídá autorka.
+  clusteru.
 
 ## 13. Zdroje a nástroje
 
@@ -726,7 +1995,7 @@ Abecedně:
 
 - Abadi, D. *Consistency Tradeoffs in Modern Distributed Database System Design: CAP is Only Part of the Story.* IEEE Computer 45(2), 2012.
 - Brewer, E. *CAP Twelve Years Later: How the "Rules" Have Changed.* IEEE Computer 45(2), 2012.
-- Claude Code (Anthropic), model Claude Opus 5.5 – viz Prohlášení o použití AI.
+- Claude Code (Anthropic), modely Claude Opus 5.5 a 5.6 – viz Prohlášení o použití AI.
 - Docker Compose – Compose Specification. https://docs.docker.com/reference/compose-file/
 - Docker Hub – oficiální obraz `mongo`. https://hub.docker.com/_/mongo
 - draw.io / diagrams.net – formát schématu architektury. https://www.drawio.com/

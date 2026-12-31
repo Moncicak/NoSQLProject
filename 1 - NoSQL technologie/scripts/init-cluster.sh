@@ -5,7 +5,7 @@
 #   1) root uživatel (localhost exception, jen pokud ještě neexistuje)
 #   2) addShard pro 3 shardy
 #   3) enableSharding + kolekce s $jsonSchema validací + shardCollection
-#      + aplikační uživatel  (setup-collections.js)
+#      + aplikační uživatel a uživatel jen pro čtení  (setup-collections.js)
 #   4) import dat (jen do prázdné kolekce)
 #   5) souhrn
 #
@@ -57,8 +57,8 @@ for (const conn of shards) {
 }
 EOF
 
-# 4) sharding + validace kolekcí + aplikační uživatel
-log "nastavuji sharding, validaci a aplikačního uživatele ..."
+# 4) sharding + validace kolekcí + aplikační uživatel a uživatel jen pro čtení
+log "nastavuji sharding, validaci a uživatele ..."
 mongosh "${CONN[@]}" --quiet --file /scripts/setup-collections.js
 
 # 5) import dat – jen do prázdné kolekce (idempotence)

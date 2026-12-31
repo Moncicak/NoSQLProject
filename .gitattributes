@@ -1,0 +1,13 @@
+# Skripty a konfigurace se připojují do linuxových kontejnerů: musí mít konce řádků LF
+# i po git clone na Windows (s CRLF by bash skončil chybou "bash\r").
+*.sh          text eol=lf
+*.js          text eol=lf
+*.fields      text eol=lf
+*.conf        text eol=lf
+*.yml         text eol=lf
+*.json        text eol=lf
+*.ndjson      text eol=lf
+.env.example  text eol=lf
+
+# Datové soubory beze změny (bajt po bajtu stejné jako v repozitáři)
+*.csv         -text

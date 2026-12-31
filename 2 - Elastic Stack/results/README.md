@@ -7,7 +7,7 @@ naimportuje služba `kibana-setup`. Postup tvorby a exportu je v [HOWTO.md](HOWT
 
 ![Dashboard](img/dashboard.png)
 
-| # | Typ | Započtení dle zadání | Index |
+| # | Typ | Druh | Index |
 |---|---|---|---|
 | 1 | Metric | ostatní | flights |
 | 2 | Donut | graf | flights |
@@ -19,7 +19,7 @@ naimportuje služba `kibana-setup`. Postup tvorby a exportu je v [HOWTO.md](HOWT
 | 8 | Table | ostatní | flights |
 | 9 | Treemap | graf | airports |
 
-Grafů je 5 (zadání požaduje ≥ 4) a heatmapa je navíc. Dashboard má uložený časový
+Grafů je 5 a k nim je jedna heatmapa. Dashboard má uložený časový
 rozsah 1. 1.–1. 8. 2025, který pokrývá oba měsíce. Indexy `airports` a `airlines`
 nemají časové pole, takže je časový filtr neovlivňuje.
 

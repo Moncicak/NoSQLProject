@@ -1,4 +1,4 @@
-// Q13 – Distribuce dat podle $shardedDataDistribution (povinný dotaz) doplněná
+// Q13 – Distribuce dat podle $shardedDataDistribution doplněná
 //       o počet chunků na shardu z config.chunks a odchylku od ideální 1/3
 const dist = db.getSiblingDB("admin").aggregate([
   { $shardedDataDistribution: {} },

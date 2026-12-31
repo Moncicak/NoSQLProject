@@ -1,5 +1,16 @@
 # Semestrální projekt – NoSQL databáze a Elastic Stack
 
+| | |
+|---|---|
+| Jméno a příjmení | Monika Douchová |
+| Kód studenta | I2500776 |
+| Studijní program | Aplikovaná informatika|
+| Předmět (název a zkratka) | NoSQL databáze (KIKM/KNOSQ) |
+| Akademický rok | 2026/2027 |
+| Zvolená NoSQL databáze | MongoDB |
+| Téma 1. části | E-shop: zákazníci, objednávky a položky objednávek |
+| Téma 2. části | Letecká doprava v USA: zpoždění a storna letů |
+
 Repozitář obsahuje obě části semestrální práce. Každá část je samostatný projekt
 Docker Compose, spustitelný jediným příkazem `docker compose up -d` po `cp .env.example .env`.
 

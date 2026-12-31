@@ -293,7 +293,7 @@ services:
 
   # ---------------------------------------------------------------------------
   # 7) Inicializace clusteru přes mongos (sdílí netns mongos1 -> localhost):
-  #    root+app uživatel, addShard ×3, enableSharding, kolekce s $jsonSchema
+  #    root, app a readonly uživatel, addShard ×3, enableSharding, kolekce s $jsonSchema
   #    validací, shardCollection (hashed shard key), import dat.
   #    Idempotentní: opakované spuštění nic neduplikuje.
   # ---------------------------------------------------------------------------
@@ -311,6 +311,8 @@ services:
       MONGO_ROOT_PASSWORD: ${MONGO_ROOT_PASSWORD}
       MONGO_APP_USER: ${MONGO_APP_USER}
       MONGO_APP_PASSWORD: ${MONGO_APP_PASSWORD}
+      MONGO_READONLY_USER: ${MONGO_READONLY_USER}
+      MONGO_READONLY_PASSWORD: ${MONGO_READONLY_PASSWORD}
       MONGO_APP_DB: ${MONGO_APP_DB}
     entrypoint: ["bash", "/scripts/init-cluster.sh"]
     volumes:

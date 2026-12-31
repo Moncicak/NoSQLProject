@@ -8,11 +8,14 @@
 //     tj. data jsou rozložena na všechny 3 shardy už během importu)
 //   - sekundární indexy pro dotazy a analyzeShardKey
 //   - aplikačního uživatele s právem zápisu jen do aplikační DB
+//   - uživatele jen pro čtení aplikační DB (reporty, analýzy)
 // Parametry (DB, uživatel, heslo) čte z proměnných prostředí.
 // ---------------------------------------------------------------------------
 const APP_DB   = process.env.MONGO_APP_DB;
 const APP_USER = process.env.MONGO_APP_USER;
 const APP_PWD  = process.env.MONGO_APP_PASSWORD;
+const RO_USER  = process.env.MONGO_READONLY_USER;
+const RO_PWD   = process.env.MONGO_READONLY_PASSWORD;
 
 const appdb  = db.getSiblingDB(APP_DB);
 const config = db.getSiblingDB("config");
@@ -152,6 +155,15 @@ if (appdb.getUser(APP_USER)) {
   appdb.createUser({ user: APP_USER, pwd: APP_PWD,
                      roles: [ { role: "readWrite", db: APP_DB } ] });
   print("[setup] aplikační uživatel '" + APP_USER + "' vytvořen (readWrite na " + APP_DB + ").");
+}
+
+// 7) uživatel jen pro čtení (role read na APP_DB – zápis server odmítne)
+if (appdb.getUser(RO_USER)) {
+  print("[setup] uživatel pro čtení '" + RO_USER + "' už existuje.");
+} else {
+  appdb.createUser({ user: RO_USER, pwd: RO_PWD,
+                     roles: [ { role: "read", db: APP_DB } ] });
+  print("[setup] uživatel pro čtení '" + RO_USER + "' vytvořen (read na " + APP_DB + ").");
 }
 
 print("[setup] hotovo.");

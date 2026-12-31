@@ -100,25 +100,28 @@ Výstup (všech 24 měsíců):
     {"orders":2965,"month":"2024-12","revenue":850949,"avg_order":287,"mom_pct":-35.5,"revenue_3m_avg":944268}
 
 Vysvětlení:
-  - $match vyřadí zrušené a nedostupné objednávky. Podmínka není na shard key, proto ji
-    mongos rozešle na všechny 3 shardy a každý ji vyhodnotí nad svou částí dat.
-  - $group seskupí objednávky podle začátku měsíce ($dateTrunc unit "month").
-    V shardovaném clusteru se $group dělí na dvě fáze: každý shard spočítá dílčí
-    součty a počty a slučující shard (merger) je sečte. $avg se slučuje přes součet a
-    počet, ne jako průměr průměrů.
-  - $setWindowFields běží až na sloučených datech, setříděných podle měsíce. $shift
-    (by: -1) vrátí tržbu předchozího měsíce, $avg s oknem documents [-2, 0] spočítá
-    průměr aktuálního a dvou předchozích měsíců.
-  - $project spočítá meziměsíční změnu v %; první měsíc nemá předchůdce, proto null.
+  Podmínka v $match vyřadí zrušené a nedostupné objednávky. Není podle shard key, takže
+  ji mongos pošle na všechny 3 shardy a každý projde svoji část dat.
+
+  $group pak objednávky sečte po měsících, začátek měsíce určí $dateTrunc. Na
+  shardovaném clusteru to probíhá nadvakrát. Každý shard spočítá svoje dílčí součty a
+  počty a jeden z nich je potom spojí. Průměr se tak počítá z celkového součtu a počtu,
+  ne jako průměr průměrů.
+
+  Porovnání mezi měsíci počítá $setWindowFields až nad spojenými výsledky. $shift s
+  hodnotou -1 vrátí tržbu předchozího měsíce a $avg s oknem [-2, 0] zprůměruje aktuální
+  měsíc a dva předchozí. První měsíc nemá s čím porovnávat, proto je u něj null.
+
 Interpretace:
-  - Tržby rostou: stejné měsíce roku 2024 jsou o 29–58 % výš než v roce 2023
-    (leden 300 tis. → 473 tis., listopad 1,02 mil. → 1,32 mil.).
-  - Výrazná sezónnost: listopad (Black Friday) přináší skok o +109 % (2023) a +99 % (2024),
-    v prosinci a lednu následuje propad o 27–37 %. Klouzavý průměr vyhlazuje tento
-    jednorázový výkyv a lépe ukazuje trend.
-  - Průměrná objednávka je stabilní (274–300), růst tedy tvoří počet objednávek,
-    ne jejich hodnota. Listopadovou špičku dělají zákazníci, kteří nakupují víc
-    objednávek, ne dražší objednávky.
+  Tržby rostou. Stejné měsíce roku 2024 vycházejí o 29–58 % lépe než v roce 2023,
+  například leden vzrostl z 300 na 473 tisíc a listopad z 1,02 na 1,32 milionu.
+
+  Nejsilnější je listopad s Black Friday, kdy tržby vyskočí o 109 % (2023) a 99 %
+  (2024). V prosinci a v lednu pak klesnou o 27–37 %. Klouzavý průměr tenhle výkyv
+  zmírní a je z něj lépe vidět dlouhodobý vývoj.
+
+  Průměrná hodnota objednávky se drží mezi 274 a 300. Růst i listopadová špička jsou
+  tedy dané počtem objednávek, ne tím, že by lidé nakupovali dráž.
 
 
 =====================================================================================
@@ -179,21 +182,24 @@ Výstup (všech 20 kategorií):
     {"items":461,"rank":20,"category":"auto","orders":460,"revenue":50965,"avg_price":110.55,"freight_pct":16.9,"share_pct":0.4,"cum_pct":100}
 
 Vysvětlení:
-  - Pracuje s kolekcí order_items (87 489 položek). $group podle product_category
-    sčítá cenu a dopravu; $addToSet sbírá unikátní order_id, takže počet objednávek
-    v kategorii nezapočítá dvakrát objednávku se dvěma položkami stejné kategorie.
-  - $setWindowFields setřídí kategorie sestupně podle tržby a v jednom průchodu
-    spočítá $rank (pořadí), celkový součet (okno unbounded–unbounded) a průběžný
-    kumulativní součet (unbounded–current).
-  - $project z toho odvodí procentní podíly; $size převede množinu order_id na počet.
+  Dotaz pracuje s 87 489 položkami v order_items. $group je seskupí podle kategorie a
+  sečte cenu a dopravu. Čísla objednávek sbírá $addToSet, který každé uloží jen jednou.
+  Objednávka se dvěma položkami ze stejné kategorie se tak nezapočítá dvakrát.
+
+  $setWindowFields seřadí kategorie podle tržby, přidělí jim pořadí ($rank) a spočítá
+  celkový i průběžný součet. Z nich $project vypočítá procenta. $size převede seznam
+  objednávek na jejich počet.
+
 Interpretace:
-  - Tržby jsou koncentrované: první 2 kategorie (computers_accessories, electronics)
-    tvoří 29 % tržeb, prvních 6 kategorií 60 % a prvních 12 kategorií 86 %.
-  - Pořadí podle tržby a podle počtu položek se liší: perfumery má nejvíc položek
-    (10 379), ale je až 4. v tržbě kvůli nízké průměrné ceně (96).
-  - Podíl dopravy je nepřímo úměrný ceně: u levného zboží (stationery 44,5 %,
-    pet_shop 29 %) je doprava podstatná část ceny, u elektroniky jen 6,8 %. Kandidáti
-    na minimální hodnotu objednávky nebo dopravu zdarma od určité částky.
+  Velká část tržeb stojí na několika kategoriích. První dvě (computers_accessories a
+  electronics) dávají 29 %, prvních šest 60 % a prvních dvanáct 86 %.
+
+  Nejprodávanější kategorie není zároveň nejvýdělečnější. perfumery má nejvíc položek
+  (10 379), ale kvůli nízké průměrné ceně 96 je v tržbách až čtvrtá.
+
+  U levného zboží tvoří doprava velkou část ceny, u stationery 44,5 % a u pet_shop 29 %,
+  zatímco u elektroniky jen 6,8 %. U těchto kategorií by dávala smysl minimální hodnota
+  objednávky nebo doprava zdarma od určité částky.
 
 
 =====================================================================================
@@ -246,20 +252,27 @@ Výstup (všech 12 států):
     {"delivered":18424,"state":"SP","avg_delivery_days":16.3,"p90_delivery_days":25,"late_pct":11.5,"avg_delay_of_late":5}
 
 Vysvětlení:
-  - $match vybere jen doručené objednávky (jen ty mají datum doručení).
-  - $project spočítá dvě odvozené hodnoty pomocí $dateDiff: dobu doručení
-    (nákup → doručení) a zpoždění (odhad → skutečné doručení; kladné = pozdě).
-  - $group podle customer_state: $percentile (od MongoDB 7.0, method "approximate"
-    = algoritmus t-digest, slučitelný mezi shardy) dává 90. percentil; podmíněný
-    $sum počítá zpožděné; $$REMOVE vyřadí včas doručené z průměru zpoždění.
+  Počítají se jen doručené objednávky, protože ostatní nemají datum doručení. $dateDiff
+  u každé zjistí, kolik dní uběhlo od nákupu a o kolik se doručení liší od odhadu.
+  Kladné číslo znamená, že zásilka přišla pozdě.
+
+  Výsledky se seskupí podle státu zákazníka. 90. percentil počítá $percentile, který je
+  v MongoDB od verze 7.0. Používá přibližnou metodu t-digest, jejíž výsledky se dají
+  mezi shardy spojit. Do průměrného zpoždění patří jen opožděné zásilky, ostatní z
+  výpočtu vynechá $$REMOVE.
+
 Interpretace:
-  - SP (43 % objednávek a 42 % položek od prodejců z SP) má nejrychlejší doručení (16,3 dne) a
-    nejmenší podíl zpoždění (11,5 %). Jihovýchod (SP, RJ, MG, ES) je celkově nejlepší.
-  - Nejdelší doby doručení mají severovýchodní státy (CE, PE, BA: ~28 dní, p90 37–38).
-  - Nejvíc zpožděných objednávek ale mají DF a GO (~19–20 %), ne nejvzdálenější státy:
-    odhad termínu je pro severovýchod zřejmě nastaven s větší rezervou. Pro DF a GO by
-    bylo vhodné odhad prodloužit nebo zlepšit logistiku.
-  - Průměrné zpoždění zpožděných objednávek je všude podobné (4,7–6 dní).
+  Nejlépe je na tom SP, kam zásilka dorazí průměrně za 16,3 dne a pozdě jich přijde 11,5
+  %. Dává to smysl, protože odtud pochází 43 % objednávek a prodejci z SP mají 42 %
+  položek. Celý jihovýchod (SP, RJ, MG, ES) vychází nejlépe.
+
+  Nejdéle se čeká na severovýchodě (CE, PE, BA), kolem 28 dní, a 90 % zásilek tam dorazí
+  do 37–38 dnů.
+
+  Nejvíc opožděných zásilek ale mají DF a GO, asi 19–20 %. Pro severovýchod je zřejmě
+  odhad doručení nastavený s větší rezervou. U DF a GO by pomohlo odhad prodloužit nebo
+  zlepšit dopravu. Když už se zásilka opozdí, je to všude podobně, průměrně o 4,7 až 6
+  dní.
 
 
 =====================================================================================
@@ -308,19 +321,22 @@ Výstup (10 zákazníků):
     {"orders":31,"customer_id":"C00002719","name":"Pedro Cunha","state":"MG","registered":"2022-11-02","spent":10321.86,"avg_order":332.96,"first":"2023-01-23","last":"2024-12-11"}
 
 Vysvětlení:
-  - $group podle customer_id agreguje 50 000 objednávek na ~11 600 zákazníků
-    (dílčí skupiny na shardech, sloučení na mergeru).
-  - $sort + $limit se optimalizuje na top-k řazení (drží jen 10 nejlepších), takže
-    $lookup se provede jen pro 10 dokumentů, ne pro všechny zákazníky.
-  - $lookup do customers (shardované podle customer_id): rovnost na shard key
-    znamená, že každé vyhledání jde cíleně na jediný shard. $unwind převede pole c
-    na vnořený dokument, $project vybere a zformátuje pole.
+  $group sečte 50 000 objednávek podle zákazníka, vyjde jich asi 11 600. Díky kombinaci
+  $sort a $limit si databáze při řazení pamatuje jen 10 nejlepších. $lookup pak
+  dohledává údaje pouze k nim, ne ke všem zákazníkům.
+
+  Kolekce customers je shardovaná podle customer_id, a podle něj se také hledá. Každé
+  vyhledání proto jde jen na jeden shard. $unwind a $project nakonec výsledek převedou
+  do čitelné podoby.
+
 Interpretace:
-  - Nejlepší zákaznice C00008706 utratila 20 507 v 79 objednávkách – o 18 % víc než
-    druhý zákazník. Většina z top 10 nakupuje pravidelně po celé období 2023–2024.
-  - C00007353 dosáhl top 10 s jen 23 objednávkami díky nejvyšší průměrné objednávce
-    (504), ale naposledy nakoupil v září 2024 – kandidát na reaktivaci (viz Q7).
-  - Na tuto zákaznici (C00008706) navazuje Q5 a Q12.
+  Nejvíc utratila zákaznice C00008706, celkem 20 507 v 79 objednávkách. To je o 18 % víc
+  než druhý v pořadí. Většina zákazníků z první desítky nakupovala pravidelně po oba
+  roky.
+
+  Zajímavý je C00007353. Stačilo mu 23 objednávek, protože má nejvyšší průměrnou hodnotu
+  (504). Naposledy ale nakoupil v září 2024, takže by stálo za to ho znovu oslovit (viz
+  Q7). Se zákaznicí C00008706 pracuji dál v Q5 a Q12.
 
 
 =====================================================================================
@@ -415,21 +431,21 @@ Výstup:
     }
 
 Vysvětlení:
-  - $lookup s vnořenou pipeline připojí k objednávce položky z order_items (vazba
-    order_id → order_id), vybere jen potřebná pole a seřadí je podle order_item_id.
-    Obě kolekce jsou shardované stejným hashed klíčem order_id se stejnými hranicemi
-    chunků (viz Q13), takže objednávka a její položky leží na stejném shardu.
-  - $map + $sum spočítá součet (price + freight_value) přes pole položek; diff je
-    rozdíl proti payment_value.
-  - $facet spustí nad stejným mezivýsledkem dvě nezávislé větve: souhrn kontroly
-    ($group přes všechny objednávky) a ukázkový dokument.
+  $lookup připojí ke každé objednávce její položky, vybere potřebná pole a seřadí je.
+  Obě kolekce mají stejný hashovaný klíč order_id i stejné hranice chunků (Q13), takže
+  objednávka a její položky leží na stejném shardu.
+
+  $map a $sum sečtou cenu a dopravu všech položek a výsledek se porovná s payment_value.
+  $facet potom ze stejných dat vytvoří dva výstupy najednou, souhrn za všechny
+  objednávky a jednu ukázkovou.
+
 Interpretace:
-  - Všech 50 000 objednávek je konzistentních (rozdíl 0), žádná objednávka není bez
-    položek; průměrně 1,75 položky na objednávku (= 87 489 / 50 000).
-  - Ukázka ukazuje, jak by vypadal denormalizovaný model (objednávka s vnořenými
-    položkami). Data ukládáme odděleně (viz README – Dataset), protože položky se
-    analyzují i samostatně (Q2, Q6, Q9), a tento dotaz ukazuje, že vnořený pohled
-    jde vytvořit za běhu.
+  U všech 50 000 objednávek částka přesně sedí a žádná není bez položek. Na jednu
+  připadá průměrně 1,75 položky (87 489 / 50 000).
+
+  Ukázka zároveň předvádí, jak by objednávka vypadala s vnořenými položkami. Uložené je
+  mám zvlášť, protože je samostatně potřebují dotazy Q2, Q6 a Q9 (viz README, kapitola
+  Dataset). Když je potřeba celý dokument, dá se takto složit až při dotazu.
 
 
 =====================================================================================
@@ -483,22 +499,26 @@ Výstup:
     {"items":28005,"distance":"3_jiný region","items_pct":32,"avg_freight":33.05,"freight_of_price_pct":34.3,"avg_delivery_days":24.9}
 
 Vysvětlení:
-  - Startuje z order_items (stát prodejce), stát zákazníka a data doručení doplní
-    $lookup z orders (rovnost na shard key order_id → cílené vyhledání).
-  - Funkce region() v mongosh generuje výraz $switch, který převede kód státu na
-    brazilský region (SE, S, CO, NE). Do $cond se vloží dvakrát (pro prodejce i
-    zákazníka); funkce jen skládá dokument pipeline, výpočet běží na serveru.
-  - delivery_days se počítá jen pro doručené objednávky ($$REMOVE jinak pole vynechá,
-    takže $avg nedoručené ignoruje).
-  - Druhé $setWindowFields bez sortBy a partitionBy spočítá celkový počet položek
-    pro výpočet podílu.
+  Stát prodejce je přímo u položky, stát zákazníka a datum doručení se připojí z orders
+  přes $lookup. Hledá se podle order_id, tedy podle shard key.
+
+  Kód státu převádí na region výraz $switch. Potřebuji ho dvakrát, pro prodejce i pro
+  zákazníka, a proto ho v mongosh skládá funkce region(). Ta jen připraví text dotazu,
+  samotný výpočet běží na serveru.
+
+  Doba doručení se počítá pouze u doručených objednávek, u ostatních pole vynechá
+  $$REMOVE a průměr ho přeskočí. $setWindowFields nakonec dodá celkový počet položek, ze
+  kterého se spočítají podíly.
+
 Interpretace:
-  - Polovina položek (49,6 %) se prodává v rámci jednoho státu.
-  - Doprava z jiného regionu je 2,3× dražší (33,05 vs. 14,27) a tvoří třetinu ceny
-    zboží; doručení trvá o 8 dní déle (24,9 vs. 17 dní).
-  - Stejný region je jen mírně horší než lokální prodej v délce doručení
-    (18,7 vs. 17 dní), ale o polovinu dražší v dopravě. Sklady v dalších regionech
-    by výrazně zkrátily doručení zákazníkům mimo jihovýchod (srov. Q3).
+  Skoro polovina položek (49,6 %) se prodá v rámci jednoho státu.
+
+  Doprava z jiného regionu je 2,3× dražší než místní (33,05 proti 14,27) a tvoří třetinu
+  ceny zboží. Zásilka také jde o 8 dní déle, 24,9 místo 17 dnů.
+
+  V rámci regionu se doručuje skoro stejně rychle jako v rámci státu (18,7 proti 17
+  dnům), doprava je ale o polovinu dražší. Zákazníkům mimo jihovýchod by proto nejvíc
+  pomohly sklady v jejich regionu (srovnání s Q3).
 
 
 =====================================================================================
@@ -557,20 +577,25 @@ Výstup (6 segmentů):
     {"customers":3916,"segment":"6 ostatní","customers_pct":34.2,"avg_recency_days":158,"avg_frequency":2.6,"avg_monetary":757,"revenue_pct":21.5}
 
 Vysvětlení:
-  - Dvě úrovně agregace: první $group (objednávky → zákazník) spočítá F a M a datum
-    posledního nákupu, $dateDiff z něj vypočte R. $switch vyhodnocuje větve v pořadí,
-    první splněná vyhraje – proto jsou „ohrožení“ (vysoká F, dávno) testováni dřív
-    než obecné pravidlo pro „spící“.
-  - Druhý $group (zákazník → segment) spočítá souhrny segmentu; $setWindowFields přes
-    všechny segmenty dodá celkové součty pro podíly.
-  - Navazuje na Q4 (útrata na zákazníka), ale místo top 10 klasifikuje všechny.
+  Agreguje se dvakrát. První $group spočítá pro každého zákazníka počet objednávek,
+  útratu a datum posledního nákupu, ze kterého $dateDiff určí počet dní bez nákupu.
+
+  Do segmentu zákazníka zařadí $switch. Podmínky zkouší postupně a platí první splněná,
+  takže záleží na pořadí. „Ohrožení“ jsou proto před „spícími“, jinak by mezi ně spadli
+  taky. Druhý $group spočítá souhrny za segmenty a $setWindowFields přidá celkové součty
+  pro podíly.
+
+  Dotaz navazuje na Q4, místo deseti nejlepších ale hodnotí všechny zákazníky.
+
 Interpretace:
-  - Pareto: „šampioni“ jsou 10 % zákazníků a přinášejí 31 % tržeb; spolu s „věrnými“
-    je to 31 % zákazníků a 60 % tržeb.
-  - „Ohrožení“ (713 zákazníků, průměrně 5,4 objednávky, ale 280 dní bez nákupu) mají
-    nejvyšší hodnotu pro reaktivační kampaň – dříve nakupovali jako věrní.
-  - „Spící“ (rok a víc bez nákupu, 1–2 objednávky) tvoří 9,6 % zákazníků, ale jen
-    3,7 % tržeb; reaktivace se u nich vyplatí méně.
+  „Šampioni“ tvoří 10 % zákazníků a přinášejí 31 % tržeb. Společně s „věrnými“ je to 31
+  % zákazníků a 60 % tržeb.
+
+  Největší smysl by mělo oslovit „ohrožené“. Je jich 713, dříve nakupovali podobně často
+  jako věrní (průměrně 5,4 objednávky), ale už 280 dní si nic neobjednali.
+
+  U „spících“ by se to vyplatilo méně. Nenakoupili rok i déle, měli jen jednu nebo dvě
+  objednávky a tvoří 9,6 % zákazníků, ale pouze 3,7 % tržeb.
 
 
 =====================================================================================
@@ -615,21 +640,23 @@ Výstup (4 kohorty):
     {"cohort_size":5576,"active":2978,"reg_year":2024,"active_pct":53.4,"avg_days_to_first":84,"orders_per_active":2.15,"revenue_per_active":625}
 
 Vysvětlení:
-  - Na rozdíl od Q4 a Q7 startuje z customers, aby započítal i zákazníky bez
-    objednávky. $lookup s pipeline provede pro každého zákazníka agregaci jeho
-    objednávek ($match + $group uvnitř $lookup). Vyhledání podle customer_id používá
-    sekundární index {customer_id: 1, order_purchase_timestamp: 1} na orders; protože
-    customer_id není shard key orders, jde každé vyhledání na všechny 3 shardy –
-    proto je to nejpomalejší dotaz řady (~5 s).
-  - $unwind s preserveNullAndEmptyArrays ponechá zákazníky bez objednávek (o chybí);
-    $ifNull je pak započítá nulou. $max: ["$active", 1] chrání před dělením nulou.
+  Na rozdíl od Q4 a Q7 dotaz začíná v customers, aby se započítali i lidé, kteří si nic
+  neobjednali. $lookup ke každému zákazníkovi najde a sečte jeho objednávky.
+
+  Používá přitom index {customer_id: 1, order_purchase_timestamp: 1}. Objednávky ale
+  podle zákazníka shardované nejsou, takže se každé hledání ptá všech 3 shardů. Je to
+  nejpomalejší dotaz z celé řady, trvá asi 5 s.
+
+  $unwind s volbou preserveNullAndEmptyArrays ponechá i zákazníky bez objednávek a
+  $ifNull jim doplní nulu. $max: ["$active", 1] zabrání dělení nulou.
+
 Interpretace:
-  - Objednávky v datech začínají až 1. 1. 2023, proto mají starší kohorty uměle
-    dlouhou dobu do prvního nákupu (2021: 664 dní) – jde o efekt okna dat
-    (censoring), ne o chování zákazníků.
-  - Kohorta 2024 má jen 53 % aktivních a 2,15 objednávky na aktivního – měla na nákupy
-    nejméně času. U starších kohort je aktivita stabilní (87–94 %), útrata na
-    aktivního zákazníka roste s délkou vztahu (625 → 1 615).
+  Zákazníci z roku 2021 čekali na první nákup zdánlivě 664 dní. Je to ale dané daty,
+  objednávky v nich začínají až 1. 1. 2023. O chování zákazníků to nic neříká.
+
+  Z těch, kdo se registrovali v roce 2024, nakoupilo 53 % a průměrně mají 2,15
+  objednávky. Měli na to nejméně času. U starších ročníků je aktivních 87–94 % a čím
+  déle je zákazník registrovaný, tím víc celkem utratil (od 625 do 1 615).
 
 
 =====================================================================================
@@ -691,23 +718,29 @@ Výstup (12 dvojic):
     {"a":"office_furniture","b":"watches_gifts","together":123,"support_pct":0.25,"lift":0.88}
 
 Vysvětlení:
-  - $group podle order_id + $addToSet převede položky na množinu kategorií objednávky.
-  - $facet spočítá v jednom průchodu tři věci: celkový počet objednávek N, četnost
-    každé kategorie (single) a četnost dvojic (pairs). Dvojice generuje $reduce +
-    $map + $filter: pro každou kategorii vezme ty, které jsou abecedně větší
-    → každá neuspořádaná dvojice vznikne právě jednou.
-  - $arrayToObject udělá ze single slovník kategorie → četnost; $getField z něj
-    vybere četnosti obou kategorií pro výpočet liftu:
-        lift = P(A∩B) / (P(A)·P(B)) = n_AB · N / (n_A · n_B).
+  Nejdřív se ke každé objednávce zjistí, jaké kategorie obsahuje. $addToSet zajistí, že
+  je každá uvedená jen jednou.
+
+  $facet pak spočítá počet všech objednávek, četnost jednotlivých kategorií a četnost
+  dvojic. Dvojice vznikají pomocí $reduce, $map a $filter. Každá kategorie se spojí jen
+  s těmi, které jsou v abecedě za ní, takže se žádná dvojice neopakuje.
+
+  $arrayToObject udělá z četností slovník a $getField z něj vybírá hodnoty pro výpočet
+  liftu:
+
+      lift = P(A∩B) / (P(A)·P(B)) = n_AB · N / (n_A · n_B)
+
 Interpretace:
-  - Nejsilnější vazby jsou logické: baby + toys (lift 7,55), construction_tools +
-    garden_tools (5,45), health_beauty + perfumery, electronics + telephony a
-    computers_accessories + electronics. Vhodné pro doporučování („kdo koupil…“) a
-    společné akce.
-  - Lift kolem 1 nebo menší (fashion_bags + stationery 0,94, office_furniture +
-    watches_gifts 0,88) znamená, že se kategorie spolu kupují jen náhodně.
-  - Vysoký support (health_beauty + perfumery 4,8 % objednávek) je obchodně
-    zajímavější než vysoký lift u malých kategorií.
+  Nejsilnější dvojice dávají smysl: baby a toys (lift 7,55), construction_tools a
+  garden_tools (5,45), dále health_beauty s perfumery nebo electronics s telephony a
+  computers_accessories. Obchod by je mohl využít pro doporučování nebo společné akce.
+
+  Lift kolem 1 a nižší znamená, že se kategorie potkávají v košíku jen náhodou. To je
+  případ fashion_bags a stationery (0,94) nebo office_furniture a watches_gifts (0,88).
+
+  Vedle liftu je potřeba sledovat i to, jak často se dvojice vyskytuje. health_beauty a
+  perfumery jsou ve 4,8 % objednávek, takže pro obchod znamenají víc než vzácnější
+  dvojice s vyšším liftem.
 
 
 =====================================================================================
@@ -759,23 +792,28 @@ Výstup:
     {"O99999999_exists":0}
 
 Vysvětlení:
-  - Validátor $jsonSchema je definován v scripts/setup-collections.js při
-    createCollection (povinná pole, bsonType, minimum/maximum, enum).
-    validationLevel "strict" = kontrolují se všechny vkládané i měněné dokumenty;
-    validationAction "error" = neplatný zápis je odmítnut (ne jen zalogován jako u "warn").
-  - countDocuments({$nor: [validator]}) najde dokumenty, které validátor nesplňují
-    (dotaz se pošle na všechny shardy, každý zkontroluje svá data).
-  - insertOne s 6 chybami skončí chybou 121 DocumentValidationFailure; errInfo.details
-    obsahuje strukturovaný popis porušených pravidel, který skript rozbalí na řádky.
-  - Validaci provádí shard, na který mongos zápis směruje (podle hashe order_id);
-    validátor je stejný na všech shardech.
+  Validátor $jsonSchema vzniká společně s kolekcí ve skriptu
+  scripts/setup-collections.js. validationLevel: "strict" znamená, že se kontroluje
+  každý vložený i upravený dokument. Díky validationAction: "error" se neplatný zápis
+  odmítne, s hodnotou warn by se jen zapsal do logu.
+
+  Dokumenty, které pravidla nesplňují, najde countDocuments s podmínkou {$nor:
+  [validator]}. Dotaz jde na všechny shardy a každý zkontroluje svoje data.
+
+  Potom se skript pokusí vložit objednávku se šesti chybami. Databáze vrátí chybu 121 a
+  v errInfo.details popíše, která pravidla objednávka porušila. Kontrolu dělá shard, na
+  který zápis podle hashe patří, a validátor je na všech stejný.
+
 Interpretace:
-  - Všechna importovaná data (50 000 objednávek) schéma splňují.
-  - Neplatná objednávka je odmítnuta jako celek: neplatný stát XX a stav lost (enum),
-    datum jako řetězec místo Date (bsonType), 36 splátek > maximum a záporná platba
-    (-10.0 mongosh uloží jako int, takže selže i bsonType double). Dokument O99999999 v kolekci není (0).
-  - Validace chrání dotazy Q1–Q9: např. $dateDiff a $dateTrunc by s datem uloženým jako
-    řetězec selhaly.
+  Všech 50 000 nahraných objednávek schéma splňuje.
+
+  Chybná objednávka se neuložila, dokument O99999999 v kolekci není. Měla neexistující
+  stát XX a stav lost, datum zapsané jako text, neznámý typ platby bitcoin, 36 splátek a
+  zápornou platbu. U platby se hlásí dvě chyby, protože mongosh uloží -10.0 jako celé
+  číslo, a nesedí tak ani typ double.
+
+  Na validaci se spoléhají i předchozí dotazy. Kdyby bylo datum uložené jako text,
+  $dateDiff a $dateTrunc by skončily chybou.
 
 
 =====================================================================================
@@ -813,26 +851,31 @@ Výstup:
     {"key":{"order_purchase_timestamp":1},"distinct_values":49975,"top_value":"2024-11-23T18:11:05","top_freq_pct":0,"max_docs_per_value":2,"monotonicity":"monotonic","corr":0.9980976233}
 
 Vysvětlení:
-  - analyzeShardKey (od 7.0) s keyCharacteristics: true spočítá nad existujícím
-    indexem s klíčem jako prefixem: numDistinctValues, mostCommonValues (nejčastější
-    hodnoty a jejich četnost) a monotonicity (korelace mezi hodnotou klíče a pořadím
-    záznamů na disku; > 0,7 = monotónní). Kandidáty lze testovat bez reshardingu,
-    proto jsou pro ně v setup-collections.js vytvořené sekundární indexy.
-  - readWriteDistribution: false – nesbírá vzorky dotazů (configureQueryAnalyzer),
-    vyhodnocuje jen data.
-Interpretace (proč je zvolen { order_id: "hashed" }):
-  - order_id hashed: 50 000 různých hodnot, každá jen jednou, nemonotónní →
-    rovnoměrné rozložení dat i nových zápisů na 3 shardy (viz Q13), žádný hot shard.
-    Stejný klíč u order_items umisťuje položky na stejný shard jako objednávku (Q5).
-  - customer_id: dobrá kardinalita (11 602), nejčastější hodnota jen 0,17 % → také
-    použitelný; zacílil by dotazy na zákazníka (Q8, Q12 b), ale objednávky by nebyly
-    na stejném shardu jako položky a zápisy by se řídily aktivitou zákazníků.
-  - customer_state: jen 12 hodnot a SP má 43 % dokumentů → nejvýš 12 chunků, jeden
-    shard by nesl skoro polovinu dat a nešlo by to dál dělit. Nevhodné.
-  - order_purchase_timestamp: monotónní (korelace 0,998) → všechny nové objednávky
-    by šly do posledního chunku na jediný shard (hot spot). Nevhodné jako
-    rozsahový klíč; řešením by byl hashed index – to je pak ekvivalent zvoleného
-    přístupu.
+  Příkaz analyzeShardKey je v MongoDB od verze 7.0. S volbou keyCharacteristics: true
+  zjistí, kolik má klíč různých hodnot, jak často se opakuje ta nejčastější a jestli
+  hodnoty postupně rostou. Růst posuzuje podle korelace mezi hodnotou klíče a pořadím
+  záznamů na disku, nad 0,7 ho označí jako monotónní.
+
+  Kandidáty jde takto porovnat bez přesouvání dat, ke každému ale musí existovat index.
+  Proto je vytváří už skript setup-collections.js. Volba readWriteDistribution: false
+  znamená, že se hodnotí jen data, ne skutečné dotazy.
+
+Interpretace:
+  Vybrala jsem hashovaný order_id. Má 50 000 různých hodnot, každou jen jednou, a hash
+  neroste. Data i nové zápisy se tak rozdělí rovnoměrně na všechny 3 shardy (Q13).
+  Stejný klíč má i order_items, takže položky zůstávají u své objednávky (Q5).
+
+  Použít by šel i customer_id. Má 11 602 hodnot a nejčastější tvoří jen 0,17 %
+  objednávek. Zrychlil by dotazy na zákazníka (Q8, Q12 b), ale objednávky by nebyly na
+  stejném shardu jako položky.
+
+  customer_state se nehodí. Má jen 12 hodnot, takže by vzniklo nejvýš 12 chunků, a SP
+  samo tvoří 43 % dokumentů. Jeden shard by držel skoro polovinu dat a dál by se nedala
+  rozdělit.
+
+  Nevhodný je i order_purchase_timestamp, protože čas pořád roste (korelace 0,998).
+  Všechny nové objednávky by šly na jediný shard. Pomohl by jedině hash, a to už je
+  stejný princip, jaký používám u order_id.
 
 
 =====================================================================================
@@ -882,29 +925,34 @@ Výstup:
     {"  shard":"shard3rs","plan":"SHARDING_FILTER>COLLSCAN","keys":0,"docs":29200,"returned":57}
 
 Vysvětlení:
-  - Funkce stages() projde strom plánu od kořene k listu a vypíše názvy stage;
-    summary() vypíše souhrn z pohledu mongos a pak řádek za každý oslovený shard.
-  - (a) mongos spočítá hash order_id, najde chunk v tabulce směrování (z config
-    serverů) a pošle dotaz jen na shard1rs: SINGLE_SHARD, IXSCAN na hashed indexu.
-  - (b) customer_id není součást shard key → mongos neví, kde data jsou, a pošle
-    dotaz na všechny shardy (SHARD_MERGE). Každý shard použije sekundární index
-    {customer_id, order_purchase_timestamp}; SHARDING_FILTER odfiltruje případné
-    osiřelé dokumenty (orphans).
-  - (c) hashed klíč neumí rozsahové dotazy: sousední order_id mají hashe rozházené
-    po všech chuncích → dotaz jde na všechny shardy a order_items nemá vzestupný
-    index na order_id → COLLSCAN všech 87 489 položek.
+  Funkce stages() vypíše kroky plánu a summary() souhrn za mongos a za každý oslovený
+  shard.
+
+  U dotazu (a) spočítá mongos hash z order_id, podle mapy chunků najde správný shard a
+  zeptá se jen jeho (SINGLE_SHARD). Ten použije hashovaný index.
+
+  U dotazu (b) mongos neví, kde objednávky zákazníka jsou, protože customer_id není
+  shard key. Ptá se proto všech (SHARD_MERGE). Každý shard použije sekundární index a
+  krok SHARDING_FILTER vyřadí případné osiřelé dokumenty.
+
+  Dotaz (c) hledá rozsah. Hash sousední čísla objednávek rozhází po všech shardech,
+  takže se mongos také musí zeptat všech. Běžný index na order_id kolekce order_items
+  nemá, proto se projde celá (COLLSCAN).
+
 Interpretace:
-  - (a) přečte 1 klíč a 1 dokument na 1 shardu; (b) 85 objednávek zákaznice z Q4 je rozložených
-    na 3 shardy (shard1rs 28, shard2rs 22, shard3rs 35), ale díky indexu se čte jen 85 dokumentů;
-    (c) vrací 173 položek, ale čte celou kolekci.
-  - Volba hashed klíče je tedy výhodná pro zápisy a dotazy podle order_id, za cenu
-    scatter-gather u ostatních dotazů. Pokud by byly časté rozsahy na order_id, šlo by
-    přidat index {order_id: 1} na order_items (IXSCAN místo COLLSCAN, ale stále všechny
-    shardy).
+  První dotaz přečte jediný dokument na jednom shardu. Druhý najde 85 objednávek
+  zákaznice z Q4, které jsou rozdělené mezi shard1rs (28), shard2rs (22) a shard3rs
+  (35). Díky indexu ale přečte jen těchto 85 dokumentů. Třetí vrátí 173 položek a kvůli
+  nim projde všech 87 489.
+
+  Hashovaný klíč je tedy výhodný pro zápisy a pro hledání konkrétní objednávky. Ostatní
+  dotazy za to platí tím, že musí na všechny shardy. Kdyby se rozsahy order_id hledaly
+  často, pomohl by index {order_id: 1} na order_items. Celá kolekce by se pak
+  neprocházela, ptát by se ale pořád muselo všech shardů.
 
 
 =====================================================================================
-Dotaz 13 – Distribuce dat: $shardedDataDistribution a chunky (cluster, povinný dotaz)
+Dotaz 13 – Distribuce dat: $shardedDataDistribution a chunky (cluster)
 =====================================================================================
 Zadání:
   Pro každou kolekci databáze eshop a každý shard vypiš počet vlastněných dokumentů,
@@ -912,7 +960,7 @@ Zadání:
   třetiny a počet chunků. Interpretuj rozložení vzhledem ke shard key.
 
 Příkaz (scripts/queries/q13.js; docker compose exec mongos1 bash /scripts/query.sh 13):
-    // Q13 – Distribuce dat podle $shardedDataDistribution (povinný dotaz) doplněná
+    // Q13 – Distribuce dat podle $shardedDataDistribution doplněná
     //       o počet chunků na shardu z config.chunks a odchylku od ideální 1/3
     const dist = db.getSiblingDB("admin").aggregate([
       { $shardedDataDistribution: {} },
@@ -951,25 +999,28 @@ Výstup (3 kolekce × 3 shardy):
     {"ns":"eshop.orders","shard":"shard3rs","docs":16697,"orphans":0,"size_kb":5446,"docs_pct":33.39,"dev_from_ideal_pct":0.06,"chunks":1}
 
 Vysvětlení:
-  - $shardedDataDistribution (od 6.3, spouští se v databázi admin přes mongos) vrátí
-    pro každou shardovanou kolekci pole shards s numOwnedDocuments,
-    numOrphanedDocs a ownedSizeBytes. $unwind z něj udělá řádek na shard.
-  - $setWindowFields s partitionBy: "$ns" spočítá součty za kolekci, ze kterých se
-    počítá podíl a odchylka od 33,33 %.
-  - Počet chunků není v $shardedDataDistribution; skript ho dopočítá z config.chunks
-    (od 5.0 jsou chunky navázané na kolekci přes uuid, proto nejdřív config.collections).
-Interpretace (vzhledem ke shard key):
-  - Odchylka od ideální třetiny je u všech kolekcí pod 1 %: hashed shard key rozprostře
-    i sekvenční identifikátory (O00000001…, C00000001…) rovnoměrně.
-  - Každá kolekce má 1 chunk na shardu: shardCollection s hashed klíčem na prázdné
-    kolekci vytvoří 1 chunk na shard předem, takže se data během importu rozdělila
-    bez migrací. Shodné hranice chunků u orders a order_items (viz check.sh) znamenají
-    stejné umístění objednávky a jejích položek.
-  - Balancer nic nepřesouvá: od 7.0 vyvažuje podle objemu dat a migruje, až když se
-    data mezi shardy liší o víc než 3× chunkSize. chunkSize je nastaven na 1 MB, aby
-    vyvažování fungovalo i při malém objemu; největší rozdíl (orders: 5 479 − 5 384 KB
-    = 95 KB) je hluboko pod prahem 3 MB.
-  - Orphans = 0: žádná migrace neproběhla, žádná nezůstala nedokončená.
+  $shardedDataDistribution je v MongoDB od verze 6.3 a spouští se v databázi admin. Pro
+  každou kolekci vrátí, kolik dokumentů shard vlastní, kolik je osiřelých a jak jsou
+  data velká. $unwind z toho udělá jeden řádek na shard a $setWindowFields dopočítá
+  součty za kolekci, ze kterých se určí podíl a odchylka od třetiny (33,33 %).
+
+  Počet chunků tento příkaz nevrací, skript ho proto zjistí z config.chunks. Od verze
+  5.0 jsou tam kolekce vedené pod uuid, takže se nejdřív musí dohledat v
+  config.collections.
+
+Interpretace:
+  Od přesné třetiny se žádná kolekce neliší ani o 1 %. Čísla objednávek i zákazníků jdou
+  sice po sobě (O00000001, C00000001…), hash je ale rozdělil rovnoměrně.
+
+  Každá kolekce má na každém shardu jeden chunk. Vytvořil je už shardCollection na
+  prázdné kolekci, takže se data rozdělila rovnou při importu. orders a order_items mají
+  stejné hranice chunků (vypíše je check.sh), a objednávka proto leží vždy na stejném
+  shardu jako její položky.
+
+  Balancer nic nepřesouval. Od verze 7.0 se řídí objemem dat a zasáhne, až když se
+  shardy liší o víc než trojnásobek velikosti chunku. Tu jsem nastavila na 1 MB, aby
+  hranice (3 MB) odpovídala takto malým datům. U orders je rozdíl jen 95 KB (5 479 − 5
+  384 KB). Osiřelé dokumenty tu nejsou žádné, protože se nic nestěhovalo.
 
 
 =====================================================================================
@@ -1087,39 +1138,46 @@ Výstup:
     {"deleted":1,"total_orders":50000}
 
 Vysvětlení:
-  - Krok 0: pick-id.js najde testovací order_id, jejichž hash padne na shard2rs
-    (ověřeno explain()), aby zápisy opravdu mířily na vypínaný shard.
-  - Krok 1: docker compose kill = SIGKILL, tvrdý pád bez předání role. Zbylé 2 uzly
-    přestanou dostávat heartbeat (každé 2 s) a po electionTimeoutMillis (10 s) zvolí
-    nový PRIMARY – volba trvala 9,9 s. 2 ze 3 je většina, takže zápis s w:majority
-    projde (13 ms) a čtení z PRIMARY také.
-  - Krok 2: zůstane 1 uzel z 3 – bez většiny nemůže být PRIMARY, uzel zůstává SECONDARY.
-      * zápis selže po ~15 s: mongos čeká, zda se v shard2rs neobjeví primár, a pak
-        vrátí chybu „Could not find host matching read preference { mode: "primary" }“.
-        Zápis se k žádnému uzlu nedostal, takže se neuplatní ani wtimeout (shoda
-        s jeho hodnotou 15 s je náhodná) – nejde o writeConcernError, ale o chybu směrování;
-      * čtení z primary vyprší (maxTimeMS 8 s);
-      * secondaryPreferred + readConcern "local" také vyprší: uzel byl dříve
-        restartován a nemá v cache filtering metadata (které chunky shard vlastní);
-        pro jejich obnovení potřebuje primár. (Pokud uzel metadata v cache má,
-        čtení projde – v jiném běhu skriptu prošlo za 4 ms.)
-      * secondaryPreferred + readConcern "available" projde (3 ms): tato úroveň
-        nekontroluje verzi metadat ani nefiltruje osiřelé dokumenty – vrací data
-        okamžitě za cenu možné nekonzistence.
-  - Krok 3: docker compose start; uzly obnoví data z WiredTiger checkpointu a žurnálu,
-    vrátí se jako SECONDARY se zpožděním (lag 54 s = doba výpadku) a dotáhnou chybějící
-    operace z oplogu PRIMARY (dorovnáno za ~1 s). Nový PRIMARY (sh2b) zůstává – role
-    se zpět nepřebírá (všichni mají stejnou prioritu).
-  - Krok 4: cleanup.js smaže testovací objednávku; počet objednávek je zpět 50 000.
+  Před výpadkem skript pick-id.js najde čísla objednávek, která podle hashe patří na
+  shard2rs. Ověří to přes explain(). Zápisy tak opravdu míří na shard, který se bude
+  vypínat.
+
+  V kroku 1 příkaz docker compose kill ukončí PRIMARY natvrdo, bez předání role. Zbylé
+  dva uzly se kontrolují každé 2 s, a když se PRIMARY 10 s neozve
+  (electionTimeoutMillis), zvolí nový. Tady to trvalo 9,9 s. Dva uzly ze tří jsou
+  většina, takže zápis s w: "majority" prošel za 13 ms a čtení také funguje.
+
+  V kroku 2 zbyl jediný uzel. Nemá většinu, a tak zůstává SECONDARY. Čtyři pokusy
+  dopadly takto:
+
+  - Zápis po ~15 s selhal. mongos čekal, jestli se neobjeví primár, a pak ohlásil, že
+    žádný nenašel. Zápis se k žádnému uzlu nedostal, nejde tedy o chybu write concernu a
+    shoda s wtimeout 15 s je náhodná.
+  - Čtení z primáru vypršelo po 8 s (maxTimeMS).
+  - Čtení secondaryPreferred s úrovní local vypršelo také. Uzel byl předtím restartovaný
+    a neměl v paměti informaci, které chunky mu patří. Tu může získat jen od primáru. V
+    jiném běhu skriptu ji uzel měl a čtení prošlo za 4 ms.
+  - Čtení secondaryPreferred s úrovní available prošlo za 3 ms. Tato úroveň vlastnictví
+    chunků nekontroluje, může proto vrátit i neaktuální nebo osiřelá data.
+
+  V kroku 3 se uzly znovu spustí. Data obnoví z posledního checkpointu a žurnálu a vrátí
+  se jako SECONDARY se zpožděním 54 s, což odpovídá délce výpadku. Chybějící operace si
+  z oplogu doplnily asi za 1 s. Role PRIMARY zůstala uzlu sh2b, protože mají všechny
+  stejnou prioritu.
+
+  Krok 4 testovací objednávku smaže a v kolekci je zase 50 000 dokumentů.
+
 Interpretace:
-  - Výpadek 1 ze 3 uzlů shardu je pro aplikaci transparentní až na ~10 s volby
-    (driver opakuje zápis díky retryable writes).
-  - Bez většiny shard upřednostní konzistenci (CP podle CAP): zápisy se odmítnou,
-    aby nevznikl split-brain. Dostupnost čtení si lze vynutit readPreference
-    secondary + readConcern "available" za cenu možných zastaralých dat.
-  - Výpadek se týká jen shard2rs (~1/3 dat); dotazy na ostatní shardy fungují dál.
-  - Zápis z kroku 1 (w:majority) je po obnovení na všech 3 uzlech – potvrzený
-    majority zápis nebyl při výpadku ztracen.
+  Výpadek jednoho uzlu ze tří aplikace téměř nepozná. Asi 10 s se volí nový primár a
+  ovladač zápis zopakuje sám (retryable writes).
+
+  Bez většiny dá shard přednost konzistenci a zápisy odmítá (CP). Nemůže se tak stát, že
+  by dvě oddělené části přijímaly různé zápisy (split-brain). Číst se dá i v této
+  situaci s úrovní available, data ale můžou být zastaralá.
+
+  Problém se týká jen shard2rs, tedy asi třetiny dat, zbytek clusteru funguje dál.
+  Objednávka zapsaná během výpadku byla po obnovení na všech třech uzlech, potvrzený
+  zápis se tedy neztratil.
 
 
 =====================================================================================
@@ -1183,34 +1241,40 @@ Výstup:
     {"docs_written":1501,"dropped":true}
 
 Vysvětlení:
-  - Měří se dočasná neshardovaná kolekce bench_pacelc: leží na primárním shardu
-    databáze (shard1rs) a každý zápis jde na 1 replica set o 3 uzlech; po měření se smaže.
-  - performance.now() měří dobu round-tripu mongosh → mongos → shard; je v tom
-    i režie klienta, srovnání mezi řádky je ale férové (stejná cesta).
-  - Zápisy:
-      w:1               – potvrdí PRIMARY po zápisu do paměti;
-      w:1, j:true       – PRIMARY navíc počká na zápis žurnálu na disk;
-      w:"majority"      – výchozí v clusteru (getDefaultRWConcern); čeká, až zápis
-                          potvrdí 2 ze 3 uzlů. Protože writeConcernMajorityJournalDefault
-                          je true, znamená to i zápis žurnálu na většině;
-      w:3 (bez j)       – všechny 3 uzly zápis aplikovaly (v paměti);
-      w:3, j:true       – všechny 3 uzly zápis zapsaly i do žurnálu.
-  - Čtení: readConcern local (to, co má uzel), majority (jen data potvrzená většinou –
-    čte ze snapshotu, bez čekání), linearizable (PRIMARY musí ověřit u většiny, že je
-    stále primárem → síťový round-trip navíc), a readPreference secondary.
-Interpretace (PACELC: MongoDB s tímto nastavením = PC/EC):
-  - Zápis w:majority (3,3 ms) je 3,6× pomalejší než w:1 (0,91 ms). Rozdíl je cena za
-    to, že potvrzený zápis přežije výpadek primáru (viz Q14) – v režimu bez výpadku
-    (E) volíme konzistenci (C) před latencí (L).
-  - Hlavní cenou je žurnál, ne počet replik: w:3 bez j (1,21 ms) je rychlejší než
-    w:majority, ale w:3, j:true (3,35 ms) je stejně pomalý. Při w:3 bez j je potvrzený
-    zápis jen v paměti a při současném pádu všech uzlů by se mohl ztratit; navíc w:3
-    zápis zablokuje, když jeden uzel vypadne (proto majority, ne 3).
-  - Čtení local a majority jsou stejně rychlá (~0,6 ms) – majority čtení je v MongoDB
-    téměř zdarma. linearizable je ~8× pomalejší (4,96 ms), proto ho používáme jen
-    tam, kde je nutné přečíst bezpodmínečně poslední zápis.
-  - Čtení ze secondary je v jednom stroji stejně rychlé jako z primary; v praxi by
-    se volilo kvůli rozložení zátěže nebo blízkosti datacentra, za cenu možných
-    zastaralých dat (replication lag) – posun k EL.
-  - Měření v jednom Docker hostiteli (bez síťové latence) má rozptyl ±1 ms mezi běhy;
-    pořadí úrovní je ale mezi opakovanými běhy stabilní.
+  Měření běží na dočasné kolekci bench_pacelc, která není shardovaná. Leží na shard1rs,
+  takže každý zápis jde do jednoho replica setu se třemi uzly. Na konci se smaže. Čas od
+  odeslání z mongosh po odpověď měří performance.now(). Je v něm i režie klienta, ta je
+  ale u všech řádků stejná.
+
+  Úrovně zápisu se liší tím, na co se čeká:
+
+  - w: 1: zápis potvrdí PRIMARY, jakmile ho má v paměti;
+  - w: 1, j: true: PRIMARY navíc počká, až bude zápis v žurnálu na disku;
+  - w: "majority": výchozí nastavení, zápis musí mít v žurnálu 2 uzly ze 3
+    (writeConcernMajorityJournalDefault je true);
+  - w: 3: zápis mají všechny 3 uzly, ale jen v paměti;
+  - w: 3, j: true: všechny 3 uzly ho mají i v žurnálu.
+
+  U čtení vrátí local to, co uzel právě má, a majority jen data potvrzená většinou. Na
+  nic přitom nečeká, čte z připraveného snímku. Při linearizable si PRIMARY musí u
+  ostatních ověřit, že je stále primárem. Poslední měření čte ze SECONDARY.
+
+Interpretace:
+  Zápis s majority trvá 3,3 ms, tedy 3,6× déle než s w: 1 (0,91 ms). Za to přežije
+  výpadek primáru (Q14). I v běžném provozu tak databáze dává přednost konzistenci před
+  rychlostí, což odpovídá kategorii PC/EC.
+
+  Zdržuje hlavně žurnál, ne počet kopií. w: 3 bez žurnálu trvá jen 1,21 ms, s žurnálem
+  3,35 ms, tedy skoro stejně jako majority. Bez žurnálu by se ale potvrzený zápis mohl
+  ztratit, kdyby spadly všechny uzly najednou. w: 3 má ještě jednu nevýhodu: když
+  vypadne jediný uzel, zápisy se zastaví.
+
+  Čtení local a majority je stejně rychlé, asi 0,6 ms. linearizable je zhruba 8×
+  pomalejší (4,96 ms), takže se vyplatí jen tam, kde je opravdu nutné vidět poslední
+  zápis.
+
+  Čtení ze SECONDARY tu rychlejší není, protože všechno běží na jednom počítači. V praxi
+  pomáhá rozložit zátěž nebo číst z bližšího datového centra. Data ale můžou být o něco
+  starší, což je posun k EL.
+
+  Výsledky se mezi běhy lišily až o 1 ms, pořadí úrovní ale zůstávalo stejné.

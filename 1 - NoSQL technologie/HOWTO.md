@@ -165,6 +165,19 @@ docker compose exec mongos1 mongosh --quiet -u "$MONGO_APP_USER" -p "$MONGO_APP_
 
 Očekávaný výstup: `MongoServerError: not authorized on config to execute command …`.
 
+Uživatel jen pro čtení (role `read` na `eshop`) data přečte, ale měnit je nesmí. Pokus
+o mazání míří na neexistující objednávku, takže data neohrozí ani při chybném nastavení:
+
+```bash
+docker compose exec mongos1 mongosh --quiet -u "$MONGO_READONLY_USER" -p "$MONGO_READONLY_PASSWORD" \
+  --authenticationDatabase eshop eshop --eval 'db.orders.countDocuments()'
+docker compose exec mongos1 mongosh --quiet -u "$MONGO_READONLY_USER" -p "$MONGO_READONLY_PASSWORD" \
+  --authenticationDatabase eshop eshop --eval 'db.orders.deleteOne({order_id: "neexistuje"})'
+```
+
+Očekávaný výstup: `50000` a `MongoServerError: not authorized on eshop to execute command { delete: "orders", …`.
+Stejné mazání pod aplikačním uživatelem projde (`{ acknowledged: true, deletedCount: 0 }`).
+
 ### 5. Dotazy
 
 ```bash
@@ -195,7 +208,7 @@ mongodb://<MONGO_ROOT_USER>:<MONGO_ROOT_PASSWORD>@mongos1:27017/?authSource=admi
 ```
 
 Hostitel je `mongos1` (ne `localhost`), protože se připojuje server Compass Web uvnitř
-sítě `mongonet`. Pro omezený přístup lze použít aplikačního uživatele
+sítě `mongonet`. Pro omezený přístup lze použít aplikačního uživatele nebo uživatele jen pro čtení
 (`…@mongos1:27017/eshop?authSource=eshop`). Po připojení je vidět databáze `eshop`
 se 3 kolekcemi.
 
